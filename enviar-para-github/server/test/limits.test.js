@@ -3,7 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Bot, createRoomWith, everyone, playClueRound, setTestEnv, sleep, startAndReveal, startServer,
+  Bot, createRoomWith, dealCards, finishDiscussion, hostDoes, playClueRound, playLap, setTestEnv, sleep, startServer,
 } from './helpers.js';
 
 setTestEnv({ MAX_CONNECTIONS_PER_IP: '8' });
@@ -25,7 +25,7 @@ test('sala inativa expira e o jogador recebe "sessão expirada"', async () => {
   bots.push(...three);
   await three[0].waitFor((b) => b.closed, { timeout: 3000, label: 'room:closed' });
   assert.equal(three[0].closed.reason, 'expired');
-  assert.match(three[0].closed.message, /30 minutos/);
+  assert.equal(three[0].closed.message, undefined, 'o texto fica por conta do cliente');
   const res = await three[1].resume(code);
   assert.equal(res.code, 'ROOM_EXPIRED');
   assert.equal(server.manager.rooms.has(code), false, 'memória liberada');
@@ -33,19 +33,32 @@ test('sala inativa expira e o jogador recebe "sessão expirada"', async () => {
   await sleep(100);
 });
 
-test('discussão sem tempo com gente online não expira (estão conversando na chamada)', async () => {
+test('com gente jogando a sala nunca expira, em nenhuma fase (cada um leva o tempo que quiser)', async () => {
   const { bots: three, host, code } = await createRoomWith(server.url, 3, { names: ['Papo1', 'Papo2', 'Papo3'] });
   bots.push(...three);
-  assert.equal((await host.request('settings:update', { discussionSeconds: 0 })).ok, true);
-  await startAndReveal(three);
+  /** Fica parado mais que o tempo de expiração deste servidor (400ms). */
+  const idle = async (phase) => {
+    assert.equal(host.state.phase, phase);
+    await sleep(700);
+    assert.equal(server.manager.rooms.has(code), true, `sala viva em ${phase}`);
+    assert.equal(three[0].closed, null);
+    assert.equal(host.state.phase, phase, 'e a fase não mudou sozinha');
+  };
+  await dealCards(three);
+  await idle('reveal');
+  await hostDoes(three, 'reveal:startClues', { phase: 'clues' });
+  await idle('clues');
+  await playLap(three);
+  await idle('clues');
   await playClueRound(three);
-  await everyone(three, (b) => b.waitPhase('discussion'));
-  await sleep(1200); // 3x o tempo de expiração deste servidor (400ms)
-  assert.equal(server.manager.rooms.has(code), true, 'sala continua viva');
-  assert.equal(three[0].closed, null);
-  assert.equal((await host.request('discussion:startVoting')).ok, true);
+  await idle('discussion');
+  await finishDiscussion(three);
+  await idle('voting');
+  await hostDoes(three, 'voting:skip', { phase: 'roundEnd' });
+  await idle('roundEnd');
   three.forEach((b) => b.close());
-  await sleep(100);
+  await sleep(1200);
+  assert.equal(server.manager.rooms.has(code), false, 'todo mundo foi embora: aí sim a sala some');
 });
 
 test('limite de conexões por IP', async () => {

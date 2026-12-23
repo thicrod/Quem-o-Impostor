@@ -1,5 +1,6 @@
-// Gera uma imagem (PNG) com o resultado da rodada para compartilhar no
-// WhatsApp/Instagram. Tudo desenhado em canvas, com as cores do tema atual.
+// Gera uma imagem (PNG) com o resultado do jogo para compartilhar no
+// WhatsApp/Instagram. Tudo desenhado em canvas, com as cores do tema atual e no
+// idioma de quem compartilha.
 
 const W = 1080;
 const H = 1350;
@@ -26,17 +27,11 @@ function fitText(ctx, text, maxWidth, size, family) {
   return s;
 }
 
-const OUTCOME_TEXT = {
-  caught: 'O GRUPO VENCEU!',
-  stolen: 'O IMPOSTOR ROUBOU A VITÓRIA!',
-  escaped: 'O IMPOSTOR ESCAPOU!',
-};
-
 /**
- * @param {{ result: any, game: any, players: any[], playerInfo: Function }} data
+ * @param {{ result: any, players: any[], playerInfo: Function, t: Function }} data
  * @returns {Promise<Blob>}
  */
-export async function createResultImage({ result, game, players, playerInfo }) {
+export async function createResultImage({ result, players, playerInfo, t }) {
   const display = '"Lilita One", system-ui, sans-serif';
   const body = '"Nunito Variable", system-ui, sans-serif';
   try {
@@ -76,18 +71,18 @@ export async function createResultImage({ result, game, players, playerInfo }) {
   // Título
   ctx.fillStyle = '#ffffff';
   ctx.font = `64px ${display}`;
-  ctx.fillText('QUEM É O IMPOSTOR?', W / 2, 130);
+  ctx.fillText(t('image.title'), W / 2, 130);
 
   // Resultado
-  const outcomeColor = result.outcome === 'caught' ? good : bad;
-  ctx.fillStyle = outcomeColor;
-  fitText(ctx, OUTCOME_TEXT[result.outcome], W - 120, 70, display);
-  ctx.fillText(OUTCOME_TEXT[result.outcome], W / 2, 250);
+  const outcomeText = t(`image.${result.outcome}`);
+  ctx.fillStyle = { caught: good, ended: sun }[result.outcome] ?? bad;
+  fitText(ctx, outcomeText, W - 120, 70, display);
+  ctx.fillText(outcomeText, W / 2, 250);
 
   // Impostor(es)
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
   ctx.font = `700 34px ${body}`;
-  ctx.fillText(result.impostorIds.length > 1 ? 'OS IMPOSTORES ERAM' : 'O IMPOSTOR ERA', W / 2, 340);
+  ctx.fillText(t(result.impostorIds.length > 1 ? 'image.were' : 'image.was'), W / 2, 340);
   const imps = result.impostorIds.map(playerInfo).filter(Boolean);
   const names = imps.map((p) => `${p.avatar} ${p.nickname}`).join('  ·  ');
   ctx.fillStyle = bad;
@@ -100,7 +95,7 @@ export async function createResultImage({ result, game, players, playerInfo }) {
   ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.7)';
   ctx.font = `700 32px ${body}`;
-  ctx.fillText(`A PALAVRA ERA  ·  ${game.category.emoji} ${game.category.label}`, W / 2, 575);
+  ctx.fillText(t('image.wordWas'), W / 2, 575);
   ctx.fillStyle = '#ffffff';
   fitText(ctx, result.word, W - 260, 110, display);
   ctx.fillText(result.word, W / 2, 695);
@@ -109,7 +104,7 @@ export async function createResultImage({ result, game, players, playerInfo }) {
   const ranked = [...players].sort((a, b) => b.score - a.score).slice(0, 5);
   ctx.fillStyle = sun;
   ctx.font = `48px ${display}`;
-  ctx.fillText('🏆 PLACAR', W / 2, 830);
+  ctx.fillText(t('image.scores'), W / 2, 830);
   const medals = ['🥇', '🥈', '🥉'];
   ranked.forEach((p, i) => {
     // Empate na pontuação = mesma posição
@@ -118,7 +113,7 @@ export async function createResultImage({ result, game, players, playerInfo }) {
     ctx.textAlign = 'center';
     ctx.font = rank < 3 ? `44px ${body}` : `700 38px ${body}`;
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(medals[rank] || `${rank + 1}º`, 205, y);
+    ctx.fillText(medals[rank] || t('image.rank', { n: rank + 1 }), 205, y);
     ctx.font = `44px ${body}`;
     ctx.fillText(p.avatar, 285, y);
     ctx.textAlign = 'left';
@@ -127,14 +122,14 @@ export async function createResultImage({ result, game, players, playerInfo }) {
     ctx.textAlign = 'right';
     ctx.font = `48px ${display}`;
     ctx.fillStyle = rank === 0 ? sun : '#ffffff';
-    ctx.fillText(`${p.score} pts`, W - 180, y);
+    ctx.fillText(`${p.score} ${t('common.pts')}`, W - 180, y);
   });
 
   // Rodapé
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.font = `700 30px ${body}`;
-  ctx.fillText(`Jogue com os amigos: ${window.location.host}`, W / 2, H - 60);
+  ctx.fillText(t('image.footer', { url: window.location.host }), W / 2, H - 60);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('falha ao gerar imagem'))), 'image/png');
@@ -144,10 +139,11 @@ export async function createResultImage({ result, game, players, playerInfo }) {
 /** Compartilha (celular) ou baixa (desktop) a imagem. */
 export async function shareResultImage(data) {
   const blob = await createResultImage(data);
+  const { t } = data;
   const file = new File([blob], 'quem-e-o-impostor.png', { type: 'image/png' });
   if (navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: 'Quem é o Impostor?', text: 'Olha como foi a rodada! 🎭' });
+      await navigator.share({ files: [file], title: t('app.name'), text: t('image.shareText') });
       return 'shared';
     } catch (err) {
       if (err?.name === 'AbortError') return 'cancelled';

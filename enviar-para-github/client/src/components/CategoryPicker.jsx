@@ -1,32 +1,36 @@
-// Seletor de categorias (várias ao mesmo tempo). O servidor sorteia uma das
-// escolhidas a cada rodada — sem repetir palavras já usadas na sala.
+// Seletor de temas (vários ao mesmo tempo), só para o host: ninguém mais recebe os
+// temas escolhidos. O servidor sorteia um deles a cada jogo, sem repetir palavras.
 
 import { useState } from 'react';
 import { motion } from 'motion/react';
+import { themeName } from '../i18n/index.js';
+import { useI18n } from '../i18n/react.jsx';
 import { playSound } from '../lib/sound.js';
 import { Button, cx } from './ui.jsx';
 import { Modal } from './Shell.jsx';
 
-function summaryOf(categories, value) {
-  const selected = categories.filter((c) => value.includes(c.key));
-  const words = selected.reduce((n, c) => n + c.count, 0);
-  if (selected.length === 0 || selected.length === categories.length) {
-    return { emoji: '🎲', title: 'Todas as categorias', sub: `Sorteia entre ${categories.length} categorias · ${words} palavras` };
-  }
+const wordsIn = (theme, lang) => theme.counts[lang] ?? 0;
+
+/** Resumo dos temas escolhidos (emoji, título e linha de apoio). */
+function themesSummary(themes, value, t) {
+  const selected = themes.filter((c) => value.includes(c.key));
+  const all = selected.length === 0 || selected.length === themes.length;
+  const words = (all ? themes : selected).reduce((n, c) => n + wordsIn(c, t.lang), 0).toLocaleString(t.lang);
+  if (all) return { emoji: '🎲', title: t('themes.all'), sub: t('themes.allSub', { n: themes.length, words }) };
   if (selected.length === 1) {
-    return { emoji: selected[0].emoji, title: selected[0].label, sub: `${selected[0].count} palavras` };
+    return { emoji: selected[0].emoji, title: themeName(selected[0], t), sub: t('themes.words', { words }) };
   }
-  return {
-    emoji: '🎲',
-    title: `${selected.length} categorias`,
-    sub: `${selected.map((c) => c.emoji).join(' ')} · ${words} palavras`,
-  };
+  const names = selected.length <= 3
+    ? selected.map((c) => `${c.emoji} ${themeName(c, t)}`).join(', ')
+    : selected.map((c) => c.emoji).join(' ');
+  return { emoji: '🎲', title: t('themes.several', { n: selected.length }), sub: t('themes.severalSub', { names, words }) };
 }
 
-export function CategoryPicker({ categories, value, disabled, onChange }) {
+export function CategoryPicker({ categories, value, onChange }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(value);
-  const summary = summaryOf(categories, value);
+  const summary = themesSummary(categories, value, t);
   const allKeys = categories.map((c) => c.key);
 
   const toggle = (key) => {
@@ -43,51 +47,47 @@ export function CategoryPicker({ categories, value, disabled, onChange }) {
     <>
       <button
         type="button"
-        disabled={disabled}
         onClick={() => { setDraft(value); setOpen(true); }}
-        className={cx(
-          'flex min-h-14 w-full items-center gap-3 rounded-2xl border-2 px-4 py-2 text-left transition-colors',
-          disabled ? 'cursor-default border-white/10 bg-white/5' : 'border-white/15 bg-ink-950/50 hover:border-sky-400/60',
-        )}
+        className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-2xl border-2 border-white/15 bg-ink-950/50 px-4 py-2 text-left transition-colors hover:border-sky-400/60"
         aria-haspopup="dialog"
-        aria-label={`Categorias: ${summary.title}${disabled ? '' : '. Toque para trocar'}`}
+        aria-label={t('themes.button', { title: summary.title })}
       >
         <span className="text-3xl" aria-hidden="true">{summary.emoji}</span>
         <span className="min-w-0 flex-1">
           <span className="block font-display text-xl text-white">{summary.title}</span>
           <span className="block truncate text-xs font-bold text-ink-300">{summary.sub}</span>
         </span>
-        {!disabled && <span className="shrink-0 text-sky-400" aria-hidden="true">Trocar ›</span>}
+        <span className="shrink-0 text-sky-400" aria-hidden="true">{t('themes.change')}</span>
       </button>
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="Escolha as categorias"
+        title={t('themes.pickTitle')}
         wide
         actions={(
           <div className="grid grid-cols-[1fr_2fr] gap-3">
-            <Button variant="ghost" size="md" onClick={() => setOpen(false)}>Cancelar</Button>
+            <Button variant="ghost" size="md" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
             <Button size="md" onClick={save} disabled={draft.length === 0}>
-              {draft.length === 0 ? 'Escolha 1+' : `Salvar (${draft.length})`}
+              {draft.length === 0 ? t('themes.pickOne') : t('themes.save', { n: draft.length })}
             </Button>
           </div>
         )}
       >
-        <p className="text-sm">Marque quantas quiser: a cada rodada o jogo sorteia uma delas.</p>
+        <p className="text-sm">{t('themes.pickText')}</p>
         <div className="mt-3 flex gap-2">
           <button
             type="button"
             onClick={() => { playSound('click'); setDraft(allKeys); }}
             className="min-h-10 rounded-full border border-sky-400/40 bg-sky-400/10 px-3 text-sm font-extrabold text-sky-400"
           >
-            🎲 Todas
+            {t('themes.selectAll')}
           </button>
           <button
             type="button"
             onClick={() => { playSound('click'); setDraft([]); }}
             className="min-h-10 rounded-full border border-white/15 bg-white/5 px-3 text-sm font-extrabold text-ink-200"
           >
-            Limpar
+            {t('themes.clear')}
           </button>
         </div>
         <div className="-mx-1 mt-3 grid max-h-[46dvh] grid-cols-2 gap-2 overflow-y-auto px-1 py-1 sm:grid-cols-3">
@@ -112,8 +112,8 @@ export function CategoryPicker({ categories, value, disabled, onChange }) {
                   </span>
                 )}
                 <span className="text-2xl" aria-hidden="true">{c.emoji}</span>
-                <span className="text-sm leading-tight font-extrabold text-white">{c.label}</span>
-                <span className="text-[11px] font-bold text-ink-300">{c.count} palavras</span>
+                <span className="text-sm leading-tight font-extrabold text-white">{themeName(c, t)}</span>
+                <span className="text-[11px] font-bold text-ink-300">{t('themes.words', { words: wordsIn(c, t.lang) })}</span>
               </motion.button>
             );
           })}

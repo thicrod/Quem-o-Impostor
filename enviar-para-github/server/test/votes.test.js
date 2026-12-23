@@ -1,14 +1,12 @@
-// Regras para jogar em chamada de voz: pular voto, rodadas sem limite quando
-// ninguém sai, chat desligado, discussão sem tempo e controles do host.
+// Regras da votação: pular voto, empates, rodadas sem limite quando ninguém sai,
+// votos secretos, chat da discussão e o host cancelando a partida.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SKIP, createRoomWith, everyone, finishDiscussion, playClueRound, roles, setTestEnv, sleep,
-  startAndReveal, startServer, vote,
+  SKIP, closeVoting, continueAfterVotes, createRoomWith, everyone, everyoneVotes, finishDiscussion, hostDoes,
+  playClueRound, roles, startAndReveal, startServer, vote, voteAndContinue,
 } from './helpers.js';
-
-setTestEnv();
 
 let server;
 const bots = [];
@@ -27,7 +25,7 @@ async function room(n, settings, names) {
   bots.push(...r.bots);
   if (settings) {
     const res = await r.host.request('settings:update', settings);
-    assert.equal(res.ok, true, res.message);
+    assert.equal(res.ok, true, res.code);
   }
   return r;
 }
@@ -40,7 +38,7 @@ async function toVoting(list, round) {
   await finishDiscussion(list);
 }
 
-test('pular voto: "pular" vence → ninguém sai e começa outra rodada', async () => {
+test('pular voto: "pular" vence → ninguém sai e o host pode começar outra rodada', async () => {
   const { bots: four, host } = await room(4, null, ['Pula1', 'Pula2', 'Pula3', 'Pula4']);
   await startAndReveal(four);
   await toVoting(four, 1);
@@ -54,8 +52,7 @@ test('pular voto: "pular" vence → ninguém sai e começa outra rodada', async 
   assert.equal(host.state.game.voteHistory.length, 0, 'nada revelado antes da hora');
 
   await vote(four, { [b.nickname]: SKIP, [c.nickname]: SKIP, [d.nickname]: a.nickname });
-  await host.waitPhase('voteReveal');
-  const rec = host.state.game.voteHistory.at(-1);
+  const rec = await closeVoting(four);
   assert.equal(rec.verdict, 'skipped');
   assert.equal(rec.eliminatedId, null);
   assert.equal(rec.skipCount, 3);
@@ -63,9 +60,9 @@ test('pular voto: "pular" vence → ninguém sai e começa outra rodada', async 
   assert.equal(rec.tallies[a.id], 1);
   assert.deepEqual(rec.tiedIds, []);
 
-  await host.waitPhase('tie');
-  await host.waitFor((x) => x.state.phase === 'clues' && x.state.game.round === 2, { label: 'rodada 2' });
-  assert.equal(host.state.game.maxRounds, undefined, 'sem limite de rodadas');
+  await continueAfterVotes(four, 'roundEnd');
+  await hostDoes(four, 'round:next', { phase: 'clues' });
+  assert.equal(host.state.game.round, 2);
 });
 
 test('empate com o "pular" também não elimina ninguém', async () => {
@@ -75,12 +72,11 @@ test('empate com o "pular" também não elimina ninguém', async () => {
   const [a, b, c, d] = four;
   // 2 votos em A x 2 "pular"
   await vote(four, { [a.nickname]: SKIP, [b.nickname]: a.nickname, [c.nickname]: a.nickname, [d.nickname]: SKIP });
-  await host.waitPhase('voteReveal');
-  const rec = host.state.game.voteHistory.at(-1);
+  const rec = await closeVoting(four);
   assert.equal(rec.verdict, 'tie');
   assert.equal(rec.eliminatedId, null);
   assert.deepEqual(rec.tiedIds, [a.id]);
-  await host.waitPhase('tie');
+  await continueAfterVotes(four, 'roundEnd');
   assert.deepEqual(host.state.game.tiedIds, [a.id]);
 });
 
@@ -102,20 +98,16 @@ test('rodadas sem limite: 4 votações sem eliminação e depois o grupo acerta'
   for (const [i, plan] of plans.entries()) {
     const round = i + 1;
     await toVoting(six, round);
-    await vote(six, plan);
-    await host.waitPhase('voteReveal');
-    const rec = host.state.game.voteHistory.at(-1);
+    const rec = await voteAndContinue(six, plan, 'roundEnd');
     assert.equal(rec.eliminatedId, null, `rodada ${round}: ninguém sai`);
     assert.equal(rec.verdict, plan === skipPlan ? 'skipped' : 'tie');
-    await host.waitPhase('tie');
+    await hostDoes(six, 'round:next', { phase: 'clues' });
   }
   // 5ª rodada: todo mundo vota no impostor
   await toVoting(six, 5);
-  const other = innocents[0];
-  await vote(six, Object.fromEntries(six.map((x) => [x.nickname, x === impostor ? other.nickname : impostor.nickname])));
-  await host.waitPhase('voteReveal');
-  assert.equal(host.state.game.voteHistory.at(-1).eliminatedId, impostor.id);
-  await host.waitPhase('result', { timeout: 8000 });
+  const last = await voteAndContinue(six, everyoneVotes(six, impostor), 'lastChance');
+  assert.equal(last.eliminatedId, impostor.id);
+  await hostDoes(six, 'guess:skip', { phase: 'result' });
   const { game } = host.state;
   assert.equal(game.voteHistory.length, 5);
   assert.equal(game.clues.length, 30, '5 rodadas de pistas');
@@ -124,11 +116,12 @@ test('rodadas sem limite: 4 votações sem eliminação e depois o grupo acerta'
 });
 
 test('votos secretos: esconde quem pulou, mas mostra quantos pularam', async () => {
-  const { bots: three, host } = await room(3, { anonymousVotes: true }, ['SegP1', 'SegP2', 'SegP3']);
+  const { bots: three } = await room(3, { anonymousVotes: true }, ['SegP1', 'SegP2', 'SegP3']);
   await startAndReveal(three);
   await toVoting(three, 1);
   const [a, b, c] = three;
   await vote(three, { [a.nickname]: SKIP, [b.nickname]: SKIP, [c.nickname]: a.nickname });
+  await closeVoting(three);
   await everyone(three, (x) => x.waitPhase('voteReveal'));
   for (const x of three) {
     const rec = x.state.game.voteHistory.at(-1);
@@ -139,9 +132,8 @@ test('votos secretos: esconde quem pulou, mas mostra quantos pularam', async () 
   }
 });
 
-test('modo chamada (padrão) desliga o chat; modo chat liga', async () => {
-  const { bots: three, host } = await room(3, null, ['Voz1', 'Voz2', 'Voz3']);
-  assert.equal(host.state.settings.discussionMode, 'call');
+test('modo texto: chat ligado por padrão; dá para desligar e conversar por voz', async () => {
+  const { bots: three, host } = await room(3, { discussionMode: 'call' }, ['Voz1', 'Voz2', 'Voz3']);
   await startAndReveal(three);
   await playClueRound(three);
   await everyone(three, (x) => x.waitPhase('discussion'));
@@ -149,7 +141,8 @@ test('modo chamada (padrão) desliga o chat; modo chat liga', async () => {
   const off = await three[1].request('chat:send', { text: 'oi' });
   assert.equal(off.code, 'CHAT_OFF');
 
-  const { bots: other } = await room(3, { discussionMode: 'chat' }, ['Txt1', 'Txt2', 'Txt3']);
+  const { bots: other } = await room(3, null, ['Txt1', 'Txt2', 'Txt3']);
+  assert.equal(other[0].state.settings.discussionMode, 'chat');
   await startAndReveal(other);
   await playClueRound(other);
   await everyone(other, (x) => x.waitPhase('discussion'));
@@ -157,27 +150,7 @@ test('modo chamada (padrão) desliga o chat; modo chat liga', async () => {
   assert.equal((await host.request('settings:update', { discussionMode: 'radio' })).ok, false);
 });
 
-test('discussão sem limite de tempo: sem timer; o host abre a votação', async () => {
-  const { bots: three, host } = await room(3, { discussionSeconds: 0 }, ['Livre1', 'Livre2', 'Livre3']);
-  assert.equal(host.state.settings.discussionSeconds, 0);
-  await startAndReveal(three);
-  await playClueRound(three);
-  await everyone(three, (x) => x.waitPhase('discussion'));
-  assert.equal(host.state.timer, null, 'sem cronômetro');
-  assert.equal(host.state.game.discussionSeconds, 0);
-  // mais que o menor tempo de discussão com cronômetro (45s x 0.05 = 2,25s)
-  await sleep(2600);
-  assert.equal(host.state.phase, 'discussion', 'continua conversando');
-  const guest = three.find((x) => x !== host);
-  assert.equal((await guest.request('discussion:startVoting')).code, 'NOT_HOST');
-  // "pronto" de alguns não encerra; o host pode abrir a votação a qualquer momento
-  await guest.request('discussion:ready');
-  assert.equal((await host.request('discussion:startVoting')).ok, true);
-  await everyone(three, (x) => x.waitPhase('voting'));
-  assert.ok(host.state.timer?.remainingMs > 0, 'a votação tem tempo');
-});
-
-test('host encerra a rodada: todos voltam ao lobby, sem pontos', async () => {
+test('host cancela a partida no meio: todos voltam ao lobby, sem pontos', async () => {
   const { bots: three, host } = await room(3, null, ['Fim1', 'Fim2', 'Fim3']);
   await startAndReveal(three);
   const guest = three.find((x) => x !== host);
@@ -185,7 +158,7 @@ test('host encerra a rodada: todos voltam ao lobby, sem pontos', async () => {
   assert.equal((await host.request('game:end')).ok, true);
   await everyone(three, (x) => x.waitPhase('lobby'));
   assert.equal(host.state.game, null);
-  assert.ok(guest.notices.some((n) => n.kind === 'abort' && /encerrou a rodada/.test(n.text)));
+  assert.ok(guest.notices.some((n) => n.kind === 'abort' && n.code === 'hostCancelled' && n.params.name === 'Fim1'));
   assert.ok(host.state.players.every((p) => p.score === 0 && p.stats.rounds === 0));
   // e dá para começar de novo normalmente
   await startAndReveal(three);

@@ -4,11 +4,9 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Bot, createRoomWith, everyone, finishDiscussion, playClueRound, roles, setTestEnv, sleep,
-  startAndReveal, startServer, vote,
+  Bot, createRoomWith, everyone, everyoneVotes, finishDiscussion, playClueRound, roles, sleep,
+  startAndReveal, startServer, voteAndContinue,
 } from './helpers.js';
-
-setTestEnv();
 
 let server;
 const bots = [];
@@ -65,12 +63,11 @@ test('host remove um jogador: ele sai e não consegue voltar', async () => {
   assert.equal((await host.request('player:kick', { targetId: host.id })).code, 'BAD_TARGET');
   assert.equal((await host.request('player:kick', { targetId: 'abcdef123456' })).code, 'BAD_TARGET');
 
-  const kickedEvent = new Promise((resolve) => target.socket.once('room:kicked', resolve));
+  const kickedEvent = new Promise((resolve) => target.socket.once('room:kicked', () => resolve(true)));
   assert.equal((await host.request('player:kick', { targetId: target.id })).ok, true);
-  const payload = await kickedEvent;
-  assert.match(payload.message, /removeu/);
+  assert.equal(await kickedEvent, true);
   await host.waitFor((b) => b.state.players.length === 3, { label: '3 jogadores' });
-  assert.ok(host.notices.some((n) => /removido pelo host/.test(n.text)));
+  assert.ok(host.notices.some((n) => n.code === 'playerKicked' && n.params.name === 'Kick2'));
 
   // Não consegue voltar com a mesma identidade (nem por resume nem por join)
   assert.equal((await target.resume(code)).code, 'SESSION_GONE');
@@ -88,6 +85,21 @@ test('host remove um jogador: ele sai e não consegue voltar', async () => {
   assert.equal((await host.request('player:kick', { targetId: other.id })).code, 'WRONG_PHASE');
 });
 
+test('remover quem está desconectado só libera a vaga: ele pode voltar', async () => {
+  const { bots: three, host, code } = await createRoomWith(server.url, 3, { names: ['Hoster9', 'Fica9', 'SemBateria9'] });
+  bots.push(...three);
+  const [, , friend] = three;
+  friend.disconnect();
+  await host.waitFor((b) => b.state.players.some((p) => !p.connected), { label: 'amigo sem bateria' });
+  const target = host.state.players.find((p) => !p.connected);
+  assert.equal((await host.request('player:kick', { targetId: target.id })).ok, true);
+  await host.waitFor((b) => b.state.players.length === 2, { label: 'vaga livre' });
+
+  await friend.reconnect();
+  const res = await friend.join(code);
+  assert.equal(res.ok, true, `carregou o celular e quis voltar: ${res.code}`);
+});
+
 test('host passa a coroa para outro jogador (a qualquer momento)', async () => {
   const { bots: three, host } = await room(3, ['Coroa1', 'Coroa2', 'Coroa3']);
   const [, heir, other] = three;
@@ -98,7 +110,7 @@ test('host passa a coroa para outro jogador (a qualquer momento)', async () => {
   assert.equal(heir.state.you.isHost, true);
   assert.equal(host.state.you.isHost, false);
   assert.equal((await host.request('game:start')).code, 'NOT_HOST');
-  assert.ok(other.notices.some((n) => n.kind === 'host' && n.text.includes(heir.nickname)));
+  assert.ok(other.notices.some((n) => n.kind === 'host' && n.params.name === heir.nickname));
 
   // Durante a rodada também funciona; jogador desconectado não pode receber
   await startAndReveal(three);
@@ -116,11 +128,7 @@ test('estatística: inocente eliminado vira "bode expiatório"', async () => {
   await playClueRound(three);
   await finishDiscussion(three);
   const scapegoat = innocents[0];
-  const plan = Object.fromEntries(three.map((b) => [
-    b.nickname, b === scapegoat ? innocents[1].nickname : scapegoat.nickname,
-  ]));
-  await vote(three, plan);
-  await host.waitPhase('result', { timeout: 8000 });
+  await voteAndContinue(three, everyoneVotes(three, scapegoat), 'result');
   const stats = (id) => host.state.players.find((p) => p.id === id).stats;
   assert.equal(host.state.game.result.outcome, 'escaped');
   assert.equal(stats(scapegoat.id).framed, 1);

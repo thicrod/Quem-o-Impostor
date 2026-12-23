@@ -1,0 +1,9 @@
+node_modules/
+client/dist/
+screenshots/
+screenshots-swap/
+.tmp/
+*.log
+.DS_Store
+.env
+.env.local

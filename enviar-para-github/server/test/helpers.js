@@ -6,7 +6,7 @@ import { io as ioClient } from 'socket.io-client';
 
 export function setTestEnv(overrides = {}) {
   const defaults = {
-    TIMER_SCALE: '0.05',
+    HOST_GRACE_MS: '400',
     LOG_LEVEL: 'silent',
     MAX_CONNECTIONS_PER_IP: '1000',
     NODE_ENV: 'test',
@@ -17,6 +17,10 @@ export function setTestEnv(overrides = {}) {
   }
 }
 
+// Vale para qualquer teste que importe os helpers (importe-os ANTES de ../src/…: a
+// configuração do servidor é lida uma vez só, na primeira importação).
+setTestEnv();
+
 export async function startServer(options = {}) {
   const { createGameServer, listen } = await import('../src/app.js');
   const server = createGameServer(options);
@@ -24,15 +28,20 @@ export async function startServer(options = {}) {
   return { ...server, url: `http://127.0.0.1:${port}`, port };
 }
 
+// Versão do protocolo que os robôs "falam" (a mesma do cliente atual).
+export const PROTOCOL = 4;
+
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const newClientId = () => randomBytes(16).toString('base64url');
 
 export class Bot {
-  constructor(url, nickname, { clientId = newClientId(), avatar } = {}) {
+  constructor(url, nickname, { clientId = newClientId(), avatar, lang, protocol = PROTOCOL } = {}) {
     this.url = url;
     this.nickname = nickname;
     this.clientId = clientId;
     this.avatar = avatar;
+    this.lang = lang; // undefined = o servidor usa português
+    this.protocol = protocol;
     this.state = null;
     this.chat = [];
     this.notices = [];
@@ -45,7 +54,8 @@ export class Bot {
   }
 
   connect() {
-    this.socket = ioClient(this.url, { transports: ['websocket'], forceNew: true, reconnection: false });
+    const auth = this.protocol === null ? {} : { protocol: this.protocol };
+    this.socket = ioClient(this.url, { transports: ['websocket'], forceNew: true, reconnection: false, auth });
     this.socket.onAny((event, payload) => {
       this.received.push({ event, payload, phase: this.state?.phase });
       queueMicrotask(() => this.flush()); // eventos sem handler próprio (ex.: reações) também liberam esperas
@@ -132,15 +142,19 @@ export class Bot {
   }
 
   create() {
-    return this.request('room:create', { clientId: this.clientId, nickname: this.nickname, avatar: this.avatar });
+    return this.request('room:create', {
+      clientId: this.clientId, nickname: this.nickname, avatar: this.avatar, lang: this.lang,
+    });
   }
 
   join(code, nickname = this.nickname) {
-    return this.request('room:join', { clientId: this.clientId, code, nickname, avatar: this.avatar });
+    return this.request('room:join', {
+      clientId: this.clientId, code, nickname, avatar: this.avatar, lang: this.lang,
+    });
   }
 
   resume(code) {
-    return this.request('room:resume', { clientId: this.clientId, code });
+    return this.request('room:resume', { clientId: this.clientId, code, lang: this.lang });
   }
 
   get id() {
@@ -171,16 +185,16 @@ export class Bot {
   }
 }
 
-/** Cria uma sala com N jogadores. Retorna { host, bots, code }. */
-export async function createRoomWith(url, count, { names } = {}) {
+/** Cria uma sala com N jogadores. `langs` = idioma de cada um. Retorna { host, bots, code }. */
+export async function createRoomWith(url, count, { names, langs = [] } = {}) {
   const list = names || Array.from({ length: count }, (_, i) => `Jogador${i + 1}`);
-  const bots = list.map((n) => new Bot(url, n));
+  const bots = list.map((n, i) => new Bot(url, n, { lang: langs[i] }));
   await Promise.all(bots.map((b) => b.ready()));
   const created = await bots[0].create();
-  if (!created.ok) throw new Error(`create falhou: ${created.message}`);
+  if (!created.ok) throw new Error(`create falhou: ${created.code}`);
   for (const b of bots.slice(1)) {
     const res = await b.join(created.code);
-    if (!res.ok) throw new Error(`join falhou (${b.nickname}): ${res.message}`);
+    if (!res.ok) throw new Error(`join falhou (${b.nickname}): ${res.code}`);
   }
   await Promise.all(bots.map((b) => b.waitFor((x) => x.state?.players.length === count, { label: `${count} jogadores` })));
   return { host: bots[0], bots, code: created.code };
@@ -188,36 +202,70 @@ export async function createRoomWith(url, count, { names } = {}) {
 
 export const everyone = (bots, fn) => Promise.all(bots.map(fn));
 
-/** Joga a fase de pistas: cada um manda uma pista válida quando for a sua vez. */
-export async function playClueRound(bots, { skip = new Set(), clueFor } = {}) {
-  const host = bots[0];
-  const round = host.state.game.round;
-  await host.waitFor((b) => b.state.phase === 'clues' && b.state.game.round === round && !b.state.game.intro, { label: 'fim da intro' });
-  const byId = () => Object.fromEntries(bots.map((b) => [b.id, b]));
+/** Quem é o host agora. */
+export const hostOf = (bots) => bots.find((b) => b.state?.you?.isHost && b.socket.connected) || bots[0];
+
+/** Os robôs são mais rápidos que gente: se esbarrarem no limite de ações por segundo, esperam. */
+export async function patiently(bot, event, payload) {
+  for (;;) {
+    const res = await bot.request(event, payload);
+    if (res.code !== 'RATE_LIMITED') return res;
+    await sleep(250);
+  }
+}
+
+/** Ação do host que TEM que ser aceita. Espera o host chegar em `phase` (se informada). */
+export async function hostDoes(bots, event, { payload, phase } = {}) {
+  const host = hostOf(bots);
+  const res = await patiently(host, event, payload);
+  if (!res.ok) throw new Error(`host não conseguiu ${event}: ${res.code}`);
+  if (phase) await host.waitPhase(phase);
+  return host;
+}
+
+/** Joga UMA volta de pistas (digitada ou falada). Termina com todo mundo tendo tido a vez. */
+export async function playLap(bots, { skip = new Set(), clueFor } = {}) {
+  const host = hostOf(bots);
+  await host.waitPhase('clues');
+  const { pass, round } = host.state.game;
   let guard = 0;
-  while (host.state.phase === 'clues' && guard < 20) {
+  while (host.state.phase === 'clues' && !host.state.game.cluesDone && guard < 20) {
     guard += 1;
-    const turnId = host.state.game.currentTurnId;
-    const bot = byId()[turnId];
-    const turnIndex = host.state.game.turnIndex;
-    if (bot && !skip.has(bot.nickname)) {
-      const pass = host.state.game.pass ?? round;
-      const text = clueFor ? clueFor(bot, round) : `dica${pass}x${bot.nickname.toLowerCase()}`;
-      const res = await bot.request('clue:submit', { text });
-      if (!res.ok) throw new Error(`pista recusada (${bot.nickname}): ${res.message}`);
+    const { currentTurnId: turnId, turnIndex, playMode } = host.state.game;
+    const bot = bots.find((b) => b.id === turnId);
+    if (!bot || skip.has(bot.nickname)) {
+      await hostDoes(bots, 'clue:skipTurn', { payload: { playerId: turnId } });
+    } else {
+      const res = playMode === 'call'
+        ? await patiently(bot, 'clue:spoken')
+        : await patiently(bot, 'clue:submit', { text: clueFor ? clueFor(bot, round) : `dica${pass}x${bot.nickname.toLowerCase()}` });
+      if (!res.ok) throw new Error(`pista recusada (${bot.nickname}): ${res.code}`);
     }
     await host.waitFor(
-      (b) => b.state.phase !== 'clues' || b.state.game.turnIndex !== turnIndex,
-      { label: 'próxima vez', timeout: 8000 },
+      (b) => b.state.phase !== 'clues' || b.state.game.cluesDone || b.state.game.turnIndex !== turnIndex,
+      { label: 'próxima vez' },
     );
   }
 }
 
-/** Todos marcam "pronto" na discussão. */
+/** Joga todas as voltas de pistas configuradas e o host abre a discussão. */
+export async function playClueRound(bots, options = {}) {
+  const host = hostOf(bots);
+  await playLap(bots, options);
+  while (host.state.game.passInRound < host.state.game.clueRounds) {
+    const { pass } = host.state.game;
+    await hostDoes(bots, 'clues:anotherLap');
+    await host.waitFor((b) => b.state.game.pass === pass + 1, { label: 'outra volta' });
+    await playLap(bots, options);
+  }
+  await hostDoes(bots, 'clues:startDiscussion', { phase: 'discussion' });
+}
+
+/** Todos marcam "pronto" e o host abre a votação. */
 export async function finishDiscussion(bots) {
   await everyone(bots, (b) => b.waitPhase('discussion'));
-  for (const b of bots) await b.request('discussion:ready');
-  await bots[0].waitPhase('voting');
+  for (const b of bots) await patiently(b, 'discussion:ready');
+  await hostDoes(bots, 'discussion:startVoting', { phase: 'voting' });
 }
 
 /** Alvo especial para `vote()`: o jogador pula o voto. */
@@ -230,10 +278,35 @@ export async function vote(bots, plan, pool = bots) {
   for (const voter of Reflect.ownKeys(plan)) {
     const target = plan[voter];
     const res = target === SKIP
-      ? await byNick[voter].request('vote:skip')
-      : await byNick[voter].request('vote:cast', { targetId: byNick[target].id });
-    if (!res.ok) throw new Error(`voto recusado (${voter}->${String(target)}): ${res.message}`);
+      ? await patiently(byNick[voter], 'vote:skip')
+      : await patiently(byNick[voter], 'vote:cast', { targetId: byNick[target].id });
+    if (!res.ok) throw new Error(`voto recusado (${voter}->${String(target)}): ${res.code}`);
   }
+}
+
+/** O host encerra a votação e os votos aparecem. Retorna o registro da votação. */
+export async function closeVoting(bots) {
+  const host = await hostDoes(bots, 'voting:close', { phase: 'voteReveal' });
+  return host.state.game.voteHistory.at(-1);
+}
+
+/** O host segue em frente depois dos votos (última chance, resultado ou fim de rodada). */
+export async function continueAfterVotes(bots, phase) {
+  await hostDoes(bots, 'voteReveal:continue', { phase });
+}
+
+/** Votação completa: todos votam, o host revela e segue em frente. */
+export async function voteAndContinue(bots, plan, phase) {
+  await vote(bots, plan);
+  const record = await closeVoting(bots);
+  await continueAfterVotes(bots, phase);
+  return record;
+}
+
+/** Plano de votos: todo mundo vota no alvo; o alvo vota em outra pessoa. */
+export function everyoneVotes(bots, target) {
+  const other = bots.find((b) => b !== target);
+  return Object.fromEntries(bots.map((b) => [b.nickname, b === target ? other.nickname : target.nickname]));
 }
 
 export function roles(bots) {
@@ -242,15 +315,22 @@ export function roles(bots) {
   return { impostors, innocents, impostor: impostors[0] };
 }
 
-export async function startAndReveal(bots) {
-  const host = bots.find((b) => b.state?.you?.isHost) || bots[0];
+/** Começa a partida e distribui as cartas (fica na fase "reveal"). Retorna a palavra secreta. */
+export async function dealCards(bots) {
+  const host = hostOf(bots);
   if (host.state.phase === 'lobby' || host.state.phase === 'result') {
-    const res = await host.request('game:start');
-    if (!res.ok) throw new Error(`start falhou: ${res.message}`);
+    const res = await patiently(host, 'game:start');
+    if (!res.ok) throw new Error(`start falhou: ${res.code}`);
   }
   await everyone(bots, (b) => b.waitFor((x) => x.state?.phase === 'reveal' && x.state.you.card, { label: 'carta' }));
-  const secret = bots.find((b) => b.card.role === 'innocent').card.word;
-  for (const b of bots) await b.request('card:seen');
-  await bots[0].waitPhase('clues');
+  return bots.find((b) => b.card.role === 'innocent').card.word;
+}
+
+/** Cartas distribuídas, todos viram e o host começa as pistas. Retorna a palavra secreta. */
+export async function startAndReveal(bots) {
+  const secret = await dealCards(bots);
+  for (const b of bots) await patiently(b, 'card:seen');
+  await hostDoes(bots, 'reveal:startClues');
+  await everyone(bots, (b) => b.waitPhase('clues'));
   return secret;
 }

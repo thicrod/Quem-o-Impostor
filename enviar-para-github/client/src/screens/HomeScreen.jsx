@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { errorText } from '../i18n/index.js';
+import { useI18n } from '../i18n/react.jsx';
 import { useGame } from '../hooks/useGame.jsx';
 import { profileStore } from '../lib/storage.js';
 import { CODE_LENGTH, cleanCode, isValidCode } from '../lib/format.js';
@@ -11,8 +13,10 @@ import { ServerWaking, useSecondsWhile } from '../components/ServerWaking.jsx';
 import { useInstall } from '../lib/install.js';
 import { setUi } from '../lib/uiStore.js';
 import { AvatarPicker } from '../components/AvatarPicker.jsx';
+import { LanguagePicker } from '../components/LanguagePicker.jsx';
 import { HowToPlay } from '../components/HowToPlay.jsx';
 
+const CODE_EXAMPLE = 'A7K9XP';
 const CODE_ERRORS = new Set(['ROOM_NOT_FOUND', 'ROOM_EXPIRED', 'INVALID_CODE', 'ROOM_FULL']);
 const NICK_ERRORS = new Set(['NICK_SHORT', 'NICK_LONG', 'NICK_INVALID', 'NICK_TAKEN']);
 const ERROR_ICONS = {
@@ -30,6 +34,7 @@ function readInviteCode() {
 }
 
 export default function HomeScreen() {
+  const { t } = useI18n();
   const { state, actions } = useGame();
   const saved = useMemo(() => profileStore.load(), []);
   const invite = useMemo(() => readInviteCode(), []);
@@ -38,9 +43,9 @@ export default function HomeScreen() {
   const [nickname, setNickname] = useState(saved.nickname || '');
   const [pickedAvatar, setAvatar] = useState(saved.avatar || null);
   const [code, setCode] = useState(invite);
-  const [codeHint, setCodeHint] = useState('');
+  const [codeHint, setCodeHint] = useState(false); // digitou um caractere que códigos não usam
   const [busy, setBusy] = useState(null);
-  const [error, setError] = useState(null); // { field, code, message }
+  const [error, setError] = useState(null); // resposta do servidor + campo: { field, code, params }
   const [touched, setTouched] = useState({ nick: false, code: false });
   const nickRef = useRef(null);
   const codeRef = useRef(null);
@@ -64,12 +69,14 @@ export default function HomeScreen() {
 
   const trimmed = nickname.trim();
   const nickProblem = trimmed.length < limits.nickMin
-    ? `Mínimo de ${limits.nickMin} letras.`
-    : trimmed.length > limits.nickMax ? `Máximo de ${limits.nickMax} caracteres.` : null;
-  const codeProblem = !isValidCode(code) ? `O código tem ${CODE_LENGTH} caracteres.` : null;
+    ? t('home.nicknameMin', { min: limits.nickMin })
+    : trimmed.length > limits.nickMax ? t('home.nicknameMax', { max: limits.nickMax }) : null;
+  const codeProblem = !isValidCode(code) ? t('home.codeLength', { length: CODE_LENGTH }) : null;
 
-  const nickError = error?.field === 'nick' ? error.message : touched.nick ? nickProblem : null;
-  const serverCodeError = error?.field === 'code' ? error.message : null;
+  // O erro guarda só o código: se o idioma mudar com ele na tela, a frase muda junto.
+  const problemText = error && (error.missingCode ? t('home.codeMissing') : errorText(t, error));
+  const nickError = error?.field === 'nick' ? problemText : touched.nick ? nickProblem : null;
+  const serverCodeError = error?.field === 'code' ? problemText : null;
   // Prioridade: erro do servidor > dica de caractere inválido > tamanho do código
   const codeError = serverCodeError || (!codeHint && touched.code && code.length > 0 ? codeProblem : null);
 
@@ -82,7 +89,7 @@ export default function HomeScreen() {
       return;
     }
     if (kind === 'join' && codeProblem) {
-      setError({ field: 'code', message: code.length ? codeProblem : 'Digite o código da sala.' });
+      if (!code.length) setError({ field: 'code', missingCode: true });
       codeRef.current?.focus();
       playSound('error');
       return;
@@ -100,14 +107,14 @@ export default function HomeScreen() {
     }
     playSound('error');
     const field = CODE_ERRORS.has(res.code) ? 'code' : NICK_ERRORS.has(res.code) ? 'nick' : 'general';
-    setError({ field, code: res.code, message: res.message });
+    setError({ field, code: res.code, params: res.params });
   };
 
   const onCodeChange = (e) => {
     const raw = e.target.value;
     const next = cleanCode(raw);
     const dropped = raw.replace(/\s/g, '').length > next.length && next.length < CODE_LENGTH;
-    setCodeHint(dropped ? 'Códigos usam só letras e números (sem 0, O, 1 ou I).' : '');
+    setCodeHint(dropped);
     setCode(next);
     if (error?.field === 'code') setError(null);
   };
@@ -115,6 +122,7 @@ export default function HomeScreen() {
   return (
     <div className="relative z-10 mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 safe-top safe-bottom">
       <div className="flex justify-end gap-2 pt-1">
+        <LanguagePicker compact className="mr-auto" />
         <SoundToggle />
         <SettingsButton />
       </div>
@@ -129,16 +137,14 @@ export default function HomeScreen() {
           <Logo size="lg" />
         </div>
         <h1 className="mt-3 font-display text-[2.6rem] leading-[0.95] text-outline sm:text-6xl [@media(max-height:700px)]:mt-0 [@media(max-height:700px)]:text-[2.2rem]">
-          <span className="block text-white">QUEM É O</span>
-          <span className="title-gradient block">IMPOSTOR?</span>
+          <span className="block text-white">{t('home.titleTop')}</span>
+          <span className="title-gradient block">{t('home.titleBottom')}</span>
         </h1>
-        <p className="mt-3 max-w-xs text-[15px] text-ink-200">
-          Todo mundo recebe a mesma palavra secreta… menos o impostor. Dê pistas, desconfie e vote!
-        </p>
+        <p className="mt-3 max-w-xs text-[15px] text-ink-200">{t('home.pitch')}</p>
         <div className="mt-3 flex flex-wrap justify-center gap-2 [@media(max-height:700px)]:hidden">
-          <Chip tone="hot">👥 3 a 6 jogadores</Chip>
-          <Chip tone="sky">⚡ Partidas rápidas</Chip>
-          <Chip tone="good">📱 No celular</Chip>
+          <Chip tone="hot">{t('home.chipPlayers')}</Chip>
+          <Chip tone="sky">{t('home.chipFast')}</Chip>
+          <Chip tone="good">{t('home.chipPhone')}</Chip>
         </div>
       </motion.div>
 
@@ -158,18 +164,18 @@ export default function HomeScreen() {
           {state.connection === 'offline' ? '📡' : <Spinner className="size-5" />}
           <span className="flex-1">
             {state.everConnected || state.connection === 'offline'
-              ? 'Erro de conexão com o servidor. Tentando reconectar…'
-              : 'Conectando ao servidor…'}
+              ? t('connection.error')
+              : t('connection.connecting')}
           </span>
           {state.connection === 'offline' && (
-            <button type="button" className="underline" onClick={actions.reconnectNow}>Tentar</button>
+            <button type="button" className="underline" onClick={actions.reconnectNow}>{t('common.retry')}</button>
           )}
         </div>
       )}
 
       <Panel className="mt-5 [@media(max-height:700px)]:mt-3" as="form" onSubmit={(e) => { e.preventDefault(); submit(mode === 'join' ? 'join' : 'create'); }} noValidate>
         <label htmlFor={nickId} className="mb-2 block text-sm font-extrabold tracking-wide text-ink-200 uppercase">
-          Seu apelido
+          {t('home.nickname')}
         </label>
         <input
           id={nickId}
@@ -180,18 +186,18 @@ export default function HomeScreen() {
           autoComplete="off"
           autoCapitalize="words"
           enterKeyHint={mode === 'join' ? 'next' : 'go'}
-          placeholder="Ex.: Pedro"
+          placeholder={t('home.nicknameExample')}
           aria-invalid={Boolean(nickError)}
           aria-describedby={nickError ? `${nickId}-err` : undefined}
           onChange={(e) => {
             setNickname(e.target.value);
             if (error?.field === 'nick') setError(null);
           }}
-          onBlur={() => setTouched((t) => ({ ...t, nick: true }))}
+          onBlur={() => setTouched((was) => ({ ...was, nick: true }))}
         />
         <FieldError id={`${nickId}-err`} message={nickError} icon={ERROR_ICONS[error?.code]} />
 
-        <p className="mt-4 mb-2 text-sm font-extrabold tracking-wide text-ink-200 uppercase">Seu avatar</p>
+        <p className="mt-4 mb-2 text-sm font-extrabold tracking-wide text-ink-200 uppercase">{t('home.avatar')}</p>
         {avatars?.length ? (
           <AvatarPicker avatars={avatars} value={avatar} onChange={setAvatar} compact />
         ) : (
@@ -208,7 +214,7 @@ export default function HomeScreen() {
               className="overflow-hidden"
             >
               <label htmlFor={codeId} className="mt-4 mb-2 block text-sm font-extrabold tracking-wide text-ink-200 uppercase">
-                Código da sala
+                {t('home.code')}
               </label>
               <div className="relative">
                 <input
@@ -222,20 +228,20 @@ export default function HomeScreen() {
                   autoCorrect="off"
                   spellCheck={false}
                   enterKeyHint="go"
-                  placeholder="A7K9XP"
+                  placeholder={CODE_EXAMPLE}
                   maxLength={CODE_LENGTH + 4}
                   aria-invalid={Boolean(codeError)}
                   aria-describedby={`${codeId}-err`}
                   onChange={onCodeChange}
-                  onBlur={() => setTouched((t) => ({ ...t, code: true }))}
+                  onBlur={() => setTouched((was) => ({ ...was, code: true }))}
                 />
                 {isValidCode(code) && !codeError && (
-                  <span className="absolute top-1/2 right-4 -translate-y-1/2 text-good-400" aria-label="Código válido">✓</span>
+                  <span className="absolute top-1/2 right-4 -translate-y-1/2 text-good-400" aria-label={t('home.codeOk')}>✓</span>
                 )}
               </div>
               <FieldError
                 id={`${codeId}-err`}
-                message={codeError || codeHint}
+                message={codeError || (codeHint ? t('home.codeChars') : null)}
                 icon={serverCodeError ? ERROR_ICONS[error?.code] : codeError ? '⚠️' : '💡'}
                 soft={!codeError}
               />
@@ -245,7 +251,7 @@ export default function HomeScreen() {
 
         {error?.field === 'general' && (
           <p role="alert" className="mt-4 rounded-2xl bg-bad-500/12 px-4 py-3 text-sm font-bold text-bad-400">
-            {ERROR_ICONS[error.code] || '⚠️'} {error.message}
+            {ERROR_ICONS[error.code] || '⚠️'} {problemText}
           </p>
         )}
 
@@ -253,7 +259,7 @@ export default function HomeScreen() {
           {mode === 'menu' ? (
             <>
               <Button type="submit" size="xl" block loading={busy === 'create'} disabled={!online || Boolean(busy)}>
-                <span aria-hidden="true">✨</span> Criar sala
+                <span aria-hidden="true">✨</span> {t('home.create')}
               </Button>
               <Button
                 variant="secondary"
@@ -262,16 +268,16 @@ export default function HomeScreen() {
                 disabled={Boolean(busy)}
                 onClick={() => { setMode('join'); setError(null); }}
               >
-                <span aria-hidden="true">🔑</span> Entrar em uma sala
+                <span aria-hidden="true">🔑</span> {t('home.joinOpen')}
               </Button>
             </>
           ) : (
             <>
               <Button type="submit" variant="secondary" size="xl" block loading={busy === 'join'} disabled={!online || Boolean(busy)}>
-                <span aria-hidden="true">🚀</span> Entrar
+                <span aria-hidden="true">🚀</span> {t('home.join')}
               </Button>
               <Button variant="ghost" size="md" block onClick={() => { setMode('menu'); setError(null); }}>
-                ← Voltar
+                ← {t('common.back')}
               </Button>
             </>
           )}
@@ -285,6 +291,7 @@ export default function HomeScreen() {
 }
 
 function HomeFooter() {
+  const { t } = useI18n();
   const inst = useInstall();
   return (
     <div className="mt-auto flex flex-col items-center gap-3 pt-6">
@@ -297,10 +304,10 @@ function HomeFooter() {
           }}
           className="inline-flex min-h-11 items-center gap-2 rounded-full border border-sky-400/40 bg-sky-400/10 px-4 text-sm font-extrabold text-sky-400 transition-colors hover:bg-sky-400/20"
         >
-          <span aria-hidden="true">📲</span> Instalar como app
+          <span aria-hidden="true">📲</span> {t('home.install')}
         </button>
       )}
-      <p className="text-center text-xs text-ink-300">Feito para jogar com os amigos · sem cadastro</p>
+      <p className="text-center text-xs text-ink-300">{t('home.footer')}</p>
     </div>
   );
 }

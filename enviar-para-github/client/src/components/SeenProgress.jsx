@@ -1,8 +1,10 @@
 import { motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { Avatar, cx } from './ui.jsx';
 
 /** Fileira de avatares mostrando quem já concluiu uma ação (viu a carta, votou, está pronto). */
 export function DoneRow({ ids, doneIds, playerInfo, label }) {
+  const { t } = useI18n();
   const done = new Set(doneIds);
   return (
     <div className="flex flex-col items-center gap-2">
@@ -15,7 +17,7 @@ export function DoneRow({ ids, doneIds, playerInfo, label }) {
           if (!p) return null;
           const ok = done.has(id);
           return (
-            <li key={id} className="relative" aria-label={`${p.nickname}: ${ok ? 'pronto' : 'aguardando'}`}>
+            <li key={id} className="relative" aria-label={t(ok ? 'players.done' : 'players.waiting', { name: p.nickname })}>
               <Avatar player={p} size="sm" dim={!ok} />
               {ok && (
                 <motion.span

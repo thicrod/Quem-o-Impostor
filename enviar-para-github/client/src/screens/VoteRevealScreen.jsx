@@ -1,23 +1,39 @@
-// 3… 2… 1… e todos os votos aparecem ao mesmo tempo.
+// O host revelou os votos: todos aparecem ao mesmo tempo e ficam na tela até ele
+// continuar. O pequeno atraso do veredito é só animação deste aparelho.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useRoom } from '../hooks/useGame.jsx';
-import { useCountdown } from '../hooks/useCountdown.js';
+import { useI18n } from '../i18n/react.jsx';
+import { useGame, useRoom } from '../hooks/useGame.jsx';
+import { joinNames } from '../lib/format.js';
 import { playSound, vibrate } from '../lib/sound.js';
-import { Avatar, cx } from '../components/ui.jsx';
+import { Avatar, Button, cx } from '../components/ui.jsx';
+import { BottomBar, HostPanel, WaitingForHost, useHostAction } from '../components/HostBar.jsx';
 import { ReactionBar } from '../components/Reactions.jsx';
 
-const COUNTDOWN_MS = 3000;
+const VERDICT_DELAY_MS = 1400;
 
 const VERDICTS = {
-  tie: { title: '⚡ EMPATE!', text: 'Ninguém foi eliminado.' },
-  skipped: { title: '⏭️ PULARAM!', text: 'A maioria pulou o voto: ninguém sai.' },
-  noVotes: { title: '🤐 NINGUÉM VOTOU', text: 'Sem votos, ninguém sai.' },
+  tie: { titleKey: 'votes.tieTitle', textKey: 'votes.tieText' },
+  skipped: { titleKey: 'votes.skippedTitle', textKey: 'votes.skippedText' },
+  noVotes: { titleKey: 'votes.noVotesTitle', textKey: 'votes.noVotesText' },
 };
+
+/** Voto secreto: mostra só que houve um voto, não de quem. */
+function SecretVote() {
+  return (
+    <span
+      className="grid size-7 place-items-center rounded-full bg-sky-400/20 font-display text-sm text-sky-400 ring-2 ring-sky-400/60"
+      aria-hidden="true"
+    >
+      ?
+    </span>
+  );
+}
 
 /** Linha do "pular" (ocupa a largura toda, abaixo dos jogadores). */
 function SkipTile({ count, voters, anonymous, top, delay, playerInfo }) {
+  const { t } = useI18n();
   return (
     <motion.li
       initial={{ opacity: 0, y: 16 }}
@@ -30,58 +46,97 @@ function SkipTile({ count, voters, anonymous, top, delay, playerInfo }) {
       )}
     >
       <span className="text-2xl" aria-hidden="true">⏭️</span>
-      <span className="font-extrabold text-white">Pular</span>
+      <span className="font-extrabold text-white">{t('votes.skipRow')}</span>
       <span className={cx('font-display text-2xl leading-none', top ? 'text-sun-400' : 'text-ink-200')}>
-        {count} <span className="text-xs">{count === 1 ? 'voto' : 'votos'}</span>
+        {count} <span className="text-xs">{t('common.votes', { count })}</span>
       </span>
       <span
         className="ml-auto flex flex-wrap justify-end gap-0.5"
+        role="img"
         aria-label={anonymous
-          ? `${count} ${count === 1 ? 'pulou' : 'pularam'}`
-          : `Pularam: ${voters.map((v) => playerInfo(v)?.nickname).join(', ') || 'ninguém'}`}
+          ? t('votes.skippedCount', { count })
+          : t('votes.skippedBy', { names: joinNames(voters.map(playerInfo)) || t('common.nobody') })}
       >
         {anonymous
-          ? Array.from({ length: count }, (_, j) => (
-            <span
-              key={j}
-              className="grid size-7 place-items-center rounded-full bg-sky-400/20 font-display text-sm text-sky-400 ring-2 ring-sky-400/60"
-              aria-hidden="true"
-            >
-              ?
-            </span>
-          ))
+          ? Array.from({ length: count }, (_, j) => <SecretVote key={j} />)
           : voters.map((voterId) => <Avatar key={voterId} player={playerInfo(voterId)} size="xs" />)}
       </span>
     </motion.li>
   );
 }
 
+/** Cartão de um jogador com os votos que ele recebeu. */
+function VoteTile({ player, isMe, index, count, voters, anonymous, top, nobodyOut, stamped, playerInfo }) {
+  const { t } = useI18n();
+  return (
+    <motion.li
+      initial={{ rotateY: 90, opacity: 0 }}
+      animate={{ rotateY: 0, opacity: 1 }}
+      transition={{ delay: index * 0.08, type: 'spring', stiffness: 220, damping: 18 }}
+      className={cx(
+        'relative flex flex-col items-center gap-1 rounded-3xl border-[3px] px-1.5 py-2.5 text-center',
+        top ? (nobodyOut ? 'border-sun-400 bg-sun-400/12' : 'border-bad-400 bg-bad-500/15') : 'border-white/10 bg-white/5',
+      )}
+    >
+      <Avatar player={player} size="md" />
+      <span className="w-full truncate text-sm font-extrabold text-white">{isMe ? t('common.you') : player?.nickname}</span>
+      <motion.span
+        initial={{ scale: 0 }}
+        animate={{ scale: 1 }}
+        transition={{ delay: 0.3 + index * 0.08, type: 'spring', stiffness: 400, damping: 12 }}
+        className={cx('font-display text-2xl leading-none', top ? (nobodyOut ? 'text-sun-400' : 'text-bad-400') : 'text-ink-200')}
+      >
+        {count} <span className="text-xs">{t('common.votes', { count })}</span>
+      </motion.span>
+      <span
+        className="flex min-h-7 flex-wrap justify-center gap-0.5"
+        role="img"
+        aria-label={anonymous
+          ? t('votes.secretCount', { count })
+          : t('votes.votedBy', { names: joinNames(voters.map(playerInfo)) || t('common.nobody') })}
+      >
+        {(anonymous ? Array.from({ length: count }, (_, j) => j) : voters).map((voter, j) => (
+          <motion.span
+            key={voter}
+            initial={{ y: -30, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ delay: 0.5 + index * 0.08 + j * 0.06 }}
+          >
+            {anonymous ? <SecretVote /> : <Avatar player={playerInfo(voter)} size="xs" />}
+          </motion.span>
+        ))}
+      </span>
+      {stamped && (
+        <span
+          className="stamp pointer-events-none absolute inset-x-[4%] top-7 mx-auto max-w-32 rounded-lg border-[3px] border-bad-400 bg-ink-950/70 py-0.5 font-display text-sm tracking-wider text-bad-400"
+          aria-hidden="true"
+        >
+          {t('votes.eliminatedStamp')}
+        </span>
+      )}
+    </motion.li>
+  );
+}
+
 export default function VoteRevealScreen() {
+  const { t } = useI18n();
   const room = useRoom();
-  const countdown = useCountdown();
+  const { actions } = useGame();
+  const { busy, run } = useHostAction();
   const { game, playerInfo, you } = room;
   const record = game.voteHistory.at(-1);
-  const elapsed = countdown ? countdown.durationMs - countdown.remainingMs : COUNTDOWN_MS + 5000;
-  // Se reconectar no meio da revelação, pula direto para os votos.
-  const number = elapsed < COUNTDOWN_MS ? 3 - Math.floor(elapsed / 1000) : 0;
-  const revealed = number === 0;
-  const showVerdict = elapsed > COUNTDOWN_MS + 1400;
-  const lastNumber = useRef(null);
-
-  useEffect(() => {
-    if (number === lastNumber.current) return;
-    lastNumber.current = number;
-    if (number > 0) playSound('countdown');
-    else {
-      playSound('go');
-      vibrate(50);
-    }
-  }, [number]);
-
   const nobodyOut = !record?.eliminatedId;
+  const [showVerdict, setShowVerdict] = useState(false);
+
   useEffect(() => {
-    if (showVerdict) playSound(nobodyOut ? 'tie' : 'vote');
-  }, [showVerdict, nobodyOut]);
+    playSound('go');
+    vibrate(50);
+    const id = setTimeout(() => {
+      setShowVerdict(true);
+      playSound(nobodyOut ? 'tie' : 'vote');
+    }, VERDICT_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [nobodyOut]);
 
   if (!record) return null;
   const byTarget = {};
@@ -96,150 +151,85 @@ export default function VoteRevealScreen() {
   const tieWithSkip = record.verdict === 'tie' && skipTop;
 
   return (
-    <div className="flex flex-1 flex-col pb-8">
-      <h1 className="text-center font-display text-4xl text-white text-outline">VOTOS</h1>
-      {anonymous && <p className="text-center text-xs font-extrabold tracking-widest text-sky-400 uppercase">🕶️ Votação secreta: só a contagem</p>}
+    <div className="flex flex-1 flex-col pb-44">
+      <h1 className="text-center font-display text-4xl text-white text-outline">{t('votes.title')}</h1>
+      {anonymous && <p className="text-center text-xs font-extrabold tracking-widest text-sky-400 uppercase">{t('votes.secretNote')}</p>}
 
-      <AnimatePresence mode="wait">
-        {!revealed ? (
-          <motion.div
-            key="countdown"
-            className="flex flex-1 flex-col items-center justify-center py-16"
-            exit={{ opacity: 0, scale: 1.4 }}
-            aria-live="assertive"
-          >
-            <p className="text-sm font-extrabold tracking-[0.3em] text-ink-300 uppercase">Revelando em</p>
-            <AnimatePresence mode="popLayout">
-              <motion.span
-                key={number}
-                initial={{ scale: 2.4, opacity: 0 }}
+      <div className="mt-3 grid gap-3">
+        {/* Veredito no topo: visível sem rolar, mesmo em celulares pequenos */}
+        <div className="min-h-[104px]">
+          <AnimatePresence>
+            {showVerdict && (
+              <motion.div
+                initial={{ scale: 0.6, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.4, opacity: 0 }}
-                transition={{ type: 'spring', stiffness: 300, damping: 16 }}
-                className="font-display text-[9rem] leading-none text-hot-400 text-outline"
-              >
-                {number}
-              </motion.span>
-            </AnimatePresence>
-          </motion.div>
-        ) : (
-          <motion.div key="votes" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-3 grid gap-3">
-            {/* Veredito no topo: visível sem rolar, mesmo em celulares pequenos */}
-            <div className="min-h-[104px]">
-              <AnimatePresence>
-                {showVerdict && (
-                  <motion.div
-                    initial={{ scale: 0.6, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    transition={{ type: 'spring', stiffness: 260, damping: 16 }}
-                    className={cx(
-                      'rounded-3xl border-2 px-4 py-3 text-center',
-                      nobodyOut ? 'border-sun-400/70 bg-sun-400/12' : 'border-bad-400/70 bg-bad-500/12',
-                    )}
-                    role="status"
-                  >
-                    {nobodyOut ? (
-                      <>
-                        <p className="font-display text-4xl text-sun-400">{verdict.title}</p>
-                        <p className="text-sm text-ink-200">
-                          {tieWithSkip ? 'Empate com o “pular”: ninguém sai.' : verdict.text} Mais uma rodada!
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-xs font-extrabold tracking-[0.25em] text-ink-300 uppercase">Eliminado</p>
-                        <div className="mt-1 flex items-center justify-center gap-3">
-                          <Avatar player={eliminated} size="md" />
-                          <p className="truncate font-display text-4xl text-white">{eliminated?.nickname}</p>
-                        </div>
-                        <p className="mt-0.5 text-sm text-ink-200">Será que era o impostor…?</p>
-                      </>
-                    )}
-                  </motion.div>
+                transition={{ type: 'spring', stiffness: 260, damping: 16 }}
+                className={cx(
+                  'rounded-3xl border-2 px-4 py-3 text-center',
+                  nobodyOut ? 'border-sun-400/70 bg-sun-400/12' : 'border-bad-400/70 bg-bad-500/12',
                 )}
-              </AnimatePresence>
-            </div>
+                role="status"
+              >
+                {nobodyOut ? (
+                  <>
+                    <p className="font-display text-4xl leading-tight text-sun-400">{t(verdict.titleKey)}</p>
+                    <p className="text-sm text-ink-200">{t(tieWithSkip ? 'votes.tieSkipText' : verdict.textKey)}</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs font-extrabold tracking-[0.25em] text-ink-300 uppercase">{t('votes.eliminated')}</p>
+                    <div className="mt-1 flex items-center justify-center gap-3">
+                      <Avatar player={eliminated} size="md" />
+                      <p className={cx('truncate font-display text-white', eliminated?.nickname.length > 11 ? 'text-2xl' : 'text-4xl')}>{eliminated?.nickname}</p>
+                    </div>
+                    <p className="mt-0.5 text-sm text-ink-200">{t('votes.wasIt')}</p>
+                  </>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
-            <ul className="grid grid-cols-3 gap-2 sm:gap-3">
-              {ordered.map((id, i) => {
-                const p = playerInfo(id);
-                const count = record.tallies[id] || 0;
-                const top = count === max && max > 0;
-                return (
-                  <motion.li
-                    key={id}
-                    initial={{ rotateY: 90, opacity: 0 }}
-                    animate={{ rotateY: 0, opacity: 1 }}
-                    transition={{ delay: i * 0.08, type: 'spring', stiffness: 220, damping: 18 }}
-                    className={cx(
-                      'relative flex flex-col items-center gap-1 rounded-3xl border-[3px] px-1.5 py-2.5 text-center',
-                      top ? (nobodyOut ? 'border-sun-400 bg-sun-400/12' : 'border-bad-400 bg-bad-500/15') : 'border-white/10 bg-white/5',
-                    )}
-                  >
-                    <Avatar player={p} size="md" />
-                    <span className="w-full truncate text-sm font-extrabold text-white">{id === you.id ? 'Você' : p?.nickname}</span>
-                    <motion.span
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
-                      transition={{ delay: 0.3 + i * 0.08, type: 'spring', stiffness: 400, damping: 12 }}
-                      className={cx('font-display text-2xl leading-none', top ? (nobodyOut ? 'text-sun-400' : 'text-bad-400') : 'text-ink-200')}
-                    >
-                      {count} <span className="text-xs">{count === 1 ? 'voto' : 'votos'}</span>
-                    </motion.span>
-                    <span
-                      className="flex min-h-7 flex-wrap justify-center gap-0.5"
-                      aria-label={anonymous
-                        ? `${count} ${count === 1 ? 'voto secreto' : 'votos secretos'}`
-                        : `Votaram: ${(byTarget[id] || []).map((v) => playerInfo(v)?.nickname).join(', ') || 'ninguém'}`}
-                    >
-                      {anonymous
-                        ? Array.from({ length: count }, (_, j) => (
-                          <motion.span
-                            key={j}
-                            initial={{ y: -30, opacity: 0 }}
-                            animate={{ y: 0, opacity: 1 }}
-                            transition={{ delay: 0.5 + i * 0.08 + j * 0.06 }}
-                            className="grid size-7 place-items-center rounded-full bg-sky-400/20 font-display text-sm text-sky-400 ring-2 ring-sky-400/60"
-                            aria-hidden="true"
-                          >
-                            ?
-                          </motion.span>
-                        ))
-                        : (byTarget[id] || []).map((voterId, j) => (
-                          <motion.span
-                            key={voterId}
-                            initial={{ y: -30, opacity: 0 }}
-                            animate={{ y: 0, opacity: 1 }}
-                            transition={{ delay: 0.5 + i * 0.08 + j * 0.06 }}
-                          >
-                            <Avatar player={playerInfo(voterId)} size="xs" />
-                          </motion.span>
-                        ))}
-                    </span>
-                    {showVerdict && !nobodyOut && id === record.eliminatedId && (
-                      <span
-                        className="stamp pointer-events-none absolute inset-x-[4%] top-7 rounded-lg border-[3px] border-bad-400 bg-ink-950/70 py-0.5 font-display text-sm tracking-wider text-bad-400"
-                        aria-hidden="true"
-                      >
-                        ELIMINADO
-                      </span>
-                    )}
-                  </motion.li>
-                );
-              })}
-              <SkipTile
-                count={skipCount}
-                voters={record.skips || []}
+        <ul className="grid grid-cols-3 gap-2 sm:gap-3">
+          {ordered.map((id, i) => {
+            const count = record.tallies[id] || 0;
+            return (
+              <VoteTile
+                key={id}
+                player={playerInfo(id)}
+                isMe={id === you.id}
+                index={i}
+                count={count}
+                voters={byTarget[id] || []}
                 anonymous={anonymous}
-                top={skipTop}
-                delay={ordered.length * 0.08}
+                top={count === max && max > 0}
+                nobodyOut={nobodyOut}
+                stamped={showVerdict && id === record.eliminatedId}
                 playerInfo={playerInfo}
               />
-            </ul>
-            <ReactionBar className="mt-1" />
-          </motion.div>
-        )}
-      </AnimatePresence>
+            );
+          })}
+          <SkipTile
+            count={skipCount}
+            voters={record.skips || []}
+            anonymous={anonymous}
+            top={skipTop}
+            delay={ordered.length * 0.08}
+            playerInfo={playerInfo}
+          />
+        </ul>
+        <ReactionBar className="mt-1" />
+      </div>
+
+      <BottomBar>
+        {you.isHost ? (
+          <HostPanel>
+            <Button size="lg" block loading={Boolean(busy)} onClick={() => run('continue', actions.continueAfterVotes)}>
+              {t('votes.continue')}
+            </Button>
+          </HostPanel>
+        ) : <WaitingForHost />}
+      </BottomBar>
     </div>
   );
 }

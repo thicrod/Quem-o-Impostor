@@ -1,26 +1,38 @@
-// Revelação dramática + resultado da rodada + placar.
+// Revelação dramática + resultado do jogo + placar.
 // Sequência: "O IMPOSTOR ERA..." (suspense) -> nome do impostor -> vitória/derrota -> pontos.
+// É só animação deste aparelho: a tela fica aqui até o host escolher novo jogo ou lobby.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { useGame, useRoom } from '../hooks/useGame.jsx';
 import { playSound, vibrate } from '../lib/sound.js';
 import { shareResultImage } from '../lib/shareImage.js';
 import { Avatar, Button, Chip, Panel, cx } from '../components/ui.jsx';
 import { Leaderboard, CountUp } from '../components/Leaderboard.jsx';
-import { ClueList } from '../components/ClueList.jsx';
+import { ClueList, hasWrittenClues } from '../components/ClueList.jsx';
 import { Confetti } from '../components/Confetti.jsx';
 import { ReactionBar } from '../components/Reactions.jsx';
+import { BigWord } from '../components/SecretWord.jsx';
 import { VoteRecap } from '../components/VoteRecap.jsx';
 import { Awards } from '../components/Awards.jsx';
+import { BottomBar, WaitingForHost, useHostAction } from '../components/HostBar.jsx';
 
 const OUTCOMES = {
-  caught: { title: '🟢 O GRUPO VENCEU!', tone: 'good', sub: 'O impostor foi descoberto.' },
-  stolen: { title: '🎉 O IMPOSTOR ROUBOU A VITÓRIA!', tone: 'bad', sub: 'Eliminado, mas acertou a palavra!' },
-  escaped: { title: '🔴 O IMPOSTOR ESCAPOU!', tone: 'bad', sub: '' },
+  caught: { titleKey: 'result.caught', textKey: 'result.caughtText', tone: 'good' },
+  stolen: { titleKey: 'result.stolen', textKey: 'result.stolenText', tone: 'bad' },
+  escaped: { titleKey: 'result.escaped', textKey: 'result.escapedEnded', tone: 'bad' },
+  ended: { titleKey: 'result.ended', textKey: 'result.endedText', tone: 'neutral' }, // ninguém venceu
+};
+
+const TONES = {
+  good: { box: 'border-good-400/70 bg-good-500/12', text: 'text-good-400' },
+  bad: { box: 'border-bad-400/70 bg-bad-500/12', text: 'text-bad-400' },
+  neutral: { box: 'border-sun-400/60 bg-sun-400/10', text: 'text-sun-400' },
 };
 
 function Suspense({ ids, playerInfo }) {
+  const { t } = useI18n();
   const [index, setIndex] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setIndex((i) => (i + 1) % ids.length), 160);
@@ -33,7 +45,7 @@ function Suspense({ ids, playerInfo }) {
       className="flex flex-col items-center gap-6 py-10"
       exit={{ opacity: 0, scale: 0.8 }}
     >
-      <p className="font-display text-4xl text-white text-outline">O IMPOSTOR ERA...</p>
+      <p className="font-display text-4xl text-white text-outline">{t('result.suspense')}</p>
       <div className="grid size-36 place-items-center rounded-full bg-white/5 ring-4 ring-white/10">
         <Avatar player={p} size="2xl" dim />
       </div>
@@ -48,18 +60,19 @@ function Suspense({ ids, playerInfo }) {
 
 /** Tela cheia rápida de VITÓRIA/DERROTA (toque para pular). */
 function OutcomeSplash({ show, win, champion, text, onDone }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!show) return undefined;
     vibrate(win ? [40, 60, 40, 60, 120] : [200]);
-    const t = setTimeout(onDone, 2200);
-    return () => clearTimeout(t);
+    const id = setTimeout(onDone, 2200);
+    return () => clearTimeout(id);
   }, [show, win, onDone]);
   return (
     <AnimatePresence>
       {show && (
         <motion.button
           type="button"
-          aria-label="Continuar"
+          aria-label={t('result.continue')}
           onClick={onDone}
           className="fixed inset-0 z-40 grid cursor-pointer place-items-center overflow-hidden bg-ink-950/85 backdrop-blur-sm"
           initial={{ opacity: 0 }}
@@ -92,10 +105,10 @@ function OutcomeSplash({ show, win, champion, text, onDone }) {
             <p
               className={cx('mt-2 font-display text-[3.6rem] leading-none text-outline', win ? 'text-sun-400' : 'text-bad-400')}
             >
-              {champion ? 'CAMPEÃO!' : win ? 'VITÓRIA!' : 'DERROTA'}
+              {t(champion ? 'result.champion' : win ? 'result.win' : 'result.lose')}
             </p>
             <p className="mt-3 max-w-xs font-display text-xl text-white">{text}</p>
-            <p className="mt-6 text-xs font-bold text-ink-300">toque para continuar</p>
+            <p className="mt-6 text-xs font-bold text-ink-300">{t('result.tapToContinue')}</p>
           </motion.div>
         </motion.button>
       )}
@@ -105,6 +118,7 @@ function OutcomeSplash({ show, win, champion, text, onDone }) {
 
 /** Fim de partida (pontuação-alvo atingida). */
 function ChampionBanner({ champions, target, meId }) {
+  const { t } = useI18n();
   return (
     <motion.div
       initial={{ scale: 0.8, opacity: 0 }}
@@ -115,60 +129,79 @@ function ChampionBanner({ champions, target, meId }) {
     >
       <div className="rays absolute top-1/2 left-1/2 size-[600px] -translate-x-1/2 -translate-y-1/2 opacity-70" aria-hidden="true" />
       <div className="relative">
-        <p className="text-xs font-extrabold tracking-[0.25em] text-sun-400 uppercase">🏁 Fim de partida · {target} pontos</p>
+        <p className="text-xs font-extrabold tracking-[0.25em] text-sun-400 uppercase">{t('result.matchOver', { points: target })}</p>
         <p className="mt-1 font-display text-4xl text-white text-outline">
-          {champions.length > 1 ? '👑 CAMPEÕES' : '👑 CAMPEÃO'}
+          {t(champions.length > 1 ? 'result.championMany' : 'result.championOne')}
         </p>
         <div className="mt-3 flex flex-wrap justify-center gap-4">
           {champions.map((p) => (
             <div key={p.id} className="flex flex-col items-center gap-1">
               <Avatar player={p} size="lg" className="ring-4 ring-sun-400" />
-              <span className="font-display text-xl text-sun-400">{p.id === meId ? 'VOCÊ' : p.nickname}</span>
+              <span className="font-display text-xl text-sun-400">{p.id === meId ? t('common.youCaps') : p.nickname}</span>
             </div>
           ))}
         </div>
-        <p className="mt-2 text-sm text-ink-200">O placar zera na próxima partida.</p>
+        <p className="mt-2 text-sm text-ink-200">{t('result.scoresReset')}</p>
       </div>
     </motion.div>
   );
 }
 
+/** Como foi o palpite final do impostor (digitado ou falado na chamada). */
+function GuessLine({ result }) {
+  const { t } = useI18n();
+  let text = null;
+  if (result.guess) text = t(result.guessCorrect ? 'result.guessRight' : 'result.guessWrong', { guess: result.guess });
+  else if (result.guessSpoken) text = t(result.guessCorrect ? 'result.spokenRight' : 'result.spokenWrong');
+  else if (result.outcome === 'caught') text = t('result.noGuess');
+  if (!text) return null;
+  const guessed = result.guess || result.guessSpoken;
+  return (
+    <p className={cx('mt-3 text-sm font-bold', !guessed ? 'text-ink-300' : result.guessCorrect ? 'text-good-400' : 'text-bad-400')}>
+      {text}
+    </p>
+  );
+}
+
 export default function ResultScreen() {
+  const { t } = useI18n();
   const room = useRoom();
   const { actions } = useGame();
+  const { busy, run } = useHostAction();
   const { game, you, playerInfo } = room;
   const result = game.result;
   const [stage, setStage] = useState(0); // 0 suspense, 1 revelado, 2 detalhes
-  const [busy, setBusy] = useState(null);
   const [skipped, setSkipped] = useState(false);
   const [splashDone, setSplashDone] = useState(false);
   const [sharing, setSharing] = useState(false);
 
   const impostors = result.impostorIds.map(playerInfo).filter(Boolean);
   const outcome = OUTCOMES[result.outcome];
+  const tone = TONES[outcome.tone];
+  const decided = Boolean(result.winner); // o host encerrou sem votação: ninguém ganha nem perde
   const iWasImpostor = result.impostorIds.includes(you.id);
   const participated = game.participants.includes(you.id) || result.pointsDelta[you.id] !== undefined;
-  const iWon = participated && (result.winner === 'impostors') === iWasImpostor;
+  const iWon = participated && decided && (result.winner === 'impostors') === iWasImpostor;
   const eliminated = playerInfo(result.eliminatedId);
   const champions = (result.champions || []).map(playerInfo).filter(Boolean);
   const iAmChampion = champions.some((p) => p.id === you.id);
-  const showSplash = stage === 2 && participated && !skipped && !splashDone;
+  const showSplash = stage === 2 && participated && decided && !skipped && !splashDone;
   const endSplash = useCallback(() => setSplashDone(true), []);
 
   const share = async () => {
     setSharing(true);
     try {
-      const r = await shareResultImage({ result, game, players: room.players, playerInfo });
-      if (r === 'downloaded') actions.toast('Imagem salva! Mande no grupo. 📸', 'join');
+      const r = await shareResultImage({ result, players: room.players, playerInfo, t });
+      if (r === 'downloaded') actions.toast(t('result.shareSaved'), 'join');
     } catch {
-      actions.toast('Não deu para gerar a imagem.', 'error');
+      actions.toast(t('result.shareFailed'), 'error');
     }
     setSharing(false);
   };
 
-  const escapedReason = result.outcome === 'escaped'
-    ? `Vocês eliminaram ${eliminated?.nickname ?? 'um inocente'}, que era inocente.`
-    : outcome.sub;
+  const reason = result.reason === 'wrongVote'
+    ? t('result.escapedVote', { name: eliminated?.nickname ?? t('result.innocentPlayer') })
+    : t(outcome.textKey);
 
   const suspenseIds = useMemo(() => {
     const ids = [...game.participants];
@@ -176,7 +209,7 @@ export default function ResultScreen() {
     return ids;
   }, [game.participants, result.impostorIds]);
 
-  // A tela é remontada a cada rodada (key inclui o número da partida).
+  // A tela é remontada a cada jogo (key inclui o número do jogo).
   useEffect(() => {
     playSound('drumroll');
     const t1 = setTimeout(() => {
@@ -191,26 +224,19 @@ export default function ResultScreen() {
   }, []);
 
   useEffect(() => {
-    if (stage === 2 && participated) playSound(iWon ? 'win' : 'lose');
-  }, [stage, iWon, participated]);
-
-  const act = async (kind) => {
-    setBusy(kind);
-    const res = kind === 'again' ? await actions.playAgain() : await actions.toLobby();
-    setBusy(null);
-    if (!res.ok) actions.toast(res.message, 'error');
-  };
+    if (stage === 2 && participated) playSound(!decided ? 'tie' : iWon ? 'win' : 'lose');
+  }, [stage, iWon, participated, decided]);
 
   const roundPlayers = Object.keys(result.pointsDelta).map((id) => ({ id, info: playerInfo(id), points: result.pointsDelta[id] }));
 
   return (
-    <div className="grid gap-4 pb-40">
+    <div className="grid gap-4 pb-44">
       <Confetti fire={stage === 2 && (iWon || iAmChampion) && !showSplash} />
       <OutcomeSplash
         show={showSplash}
         win={iWon || iAmChampion}
         champion={iAmChampion}
-        text={outcome.title.replace(/^\S+\s/, '')}
+        text={t(outcome.titleKey).replace(/^\S+\s/, '')}
         onDone={endSplash}
       />
       {stage < 2 && (
@@ -219,7 +245,7 @@ export default function ResultScreen() {
           onClick={() => { setSkipped(true); setStage(2); }}
           className="min-h-11 justify-self-end rounded-full px-4 text-sm font-bold text-ink-300 hover:text-white"
         >
-          Pular animação ›
+          {t('result.skipAnimation')}
         </button>
       )}
       <AnimatePresence mode="wait">
@@ -228,7 +254,7 @@ export default function ResultScreen() {
         ) : (
           <motion.div key="reveal" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col items-center gap-2 pt-4 text-center">
             <p className="text-sm font-extrabold tracking-[0.25em] text-ink-300 uppercase">
-              {impostors.length > 1 ? 'Os impostores eram' : 'O impostor era'}
+              {t(impostors.length > 1 ? 'result.were' : 'result.was')}
             </p>
             <div className="flex flex-wrap justify-center gap-6">
               {impostors.map((p, i) => (
@@ -237,13 +263,13 @@ export default function ResultScreen() {
                   initial={{ scale: 0, rotate: -20 }}
                   animate={{ scale: 1, rotate: 0 }}
                   transition={{ delay: i * 0.15, type: 'spring', stiffness: 260, damping: 13 }}
-                  className="flex flex-col items-center gap-2"
+                  className="flex max-w-full flex-col items-center gap-2"
                 >
                   <div className="rounded-full p-1 shadow-glow-bad ring-4 ring-bad-400">
                     <Avatar player={p} size="2xl" />
                   </div>
-                  <p className="font-display text-4xl text-bad-400" style={{ textShadow: '0 0 24px rgb(255 59 82 / 0.5)' }}>
-                    🔴 {p.id === you.id ? 'VOCÊ' : p.nickname.toUpperCase()}
+                  <p className={cx('max-w-full font-display wrap-anywhere text-bad-400', p.nickname.length > 11 ? 'text-3xl' : 'text-4xl')} style={{ textShadow: '0 0 24px rgb(255 59 82 / 0.5)' }}>
+                    🔴 {p.id === you.id ? t('common.youCaps') : p.nickname.toUpperCase()}
                   </p>
                 </motion.div>
               ))}
@@ -255,17 +281,12 @@ export default function ResultScreen() {
       {stage === 2 && (
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="grid gap-4">
           <div
-            className={cx(
-              'rounded-3xl border-2 px-4 py-4 text-center',
-              outcome.tone === 'good' ? 'border-good-400/70 bg-good-500/12' : 'border-bad-400/70 bg-bad-500/12',
-            )}
+            className={cx('rounded-3xl border-2 px-4 py-4 text-center', tone.box)}
             role="status"
           >
-            <p className={cx('font-display text-3xl leading-tight', outcome.tone === 'good' ? 'text-good-400' : 'text-bad-400')}>
-              {outcome.title}
-            </p>
-            <p className="mt-1 text-sm text-ink-200">{escapedReason}</p>
-            {participated && (
+            <p className={cx('font-display text-3xl leading-tight', tone.text)}>{t(outcome.titleKey)}</p>
+            <p className="mt-1 text-sm text-ink-200">{reason}</p>
+            {participated && decided && (
               <motion.div
                 initial={{ scale: 0 }}
                 animate={{ scale: 1 }}
@@ -273,7 +294,7 @@ export default function ResultScreen() {
                 className="mt-3"
               >
                 <Chip tone={iWon ? 'good' : 'bad'} className="px-4 py-1.5 text-lg">
-                  {iWon ? '🏆 VITÓRIA!' : '💀 DERROTA'}
+                  {t(iWon ? 'result.winChip' : 'result.loseChip')}
                 </Chip>
               </motion.div>
             )}
@@ -283,7 +304,7 @@ export default function ResultScreen() {
               disabled={sharing}
               className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-full border border-white/20 bg-white/8 px-4 text-sm font-extrabold text-white transition-colors hover:bg-white/15 disabled:opacity-50"
             >
-              <span aria-hidden="true">📸</span> {sharing ? 'Gerando…' : 'Compartilhar resultado'}
+              <span aria-hidden="true">📸</span> {t(sharing ? 'result.sharing' : 'result.share')}
             </button>
           </div>
 
@@ -294,24 +315,18 @@ export default function ResultScreen() {
           )}
 
           <Panel className="text-center">
-            <p className="text-xs font-extrabold tracking-[0.25em] text-ink-300 uppercase">A palavra era</p>
-            <p className="font-display text-5xl break-words text-white">{result.word}</p>
-            <div className="mt-2 flex flex-wrap justify-center gap-2">
-              <Chip tone="grape" className="normal-case">{game.category.emoji} {game.category.label}</Chip>
-              {result.similar && <Chip tone="bad" className="normal-case">Palavra do impostor: {result.similar}</Chip>}
-            </div>
-            {result.guess && (
-              <p className={cx('mt-3 text-sm font-bold', result.guessCorrect ? 'text-good-400' : 'text-bad-400')}>
-                Palpite do impostor: “{result.guess}” {result.guessCorrect ? '✓ acertou!' : '✗ errou'}
+            <p className="text-xs font-extrabold tracking-[0.25em] text-ink-300 uppercase">{t('result.wordWas')}</p>
+            <BigWord text={result.word} max={3} />
+            {result.similar && (
+              <p className="mt-2">
+                <Chip tone="bad" className="whitespace-normal normal-case">{t('result.impostorWord', { word: result.similar })}</Chip>
               </p>
             )}
-            {result.outcome === 'caught' && !result.guess && (
-              <p className="mt-3 text-sm font-bold text-ink-300">O impostor não arriscou um palpite a tempo.</p>
-            )}
+            <GuessLine result={result} />
           </Panel>
 
           <Panel>
-            <h2 className="mb-3 font-display text-xl tracking-wide text-white uppercase">Resultado da rodada</h2>
+            <h2 className="mb-3 font-display text-xl tracking-wide text-white uppercase">{t('result.points')}</h2>
             <ul className="grid gap-2">
               {roundPlayers.map(({ id, info, points }, i) => {
                 const imp = result.impostorIds.includes(id);
@@ -325,9 +340,9 @@ export default function ResultScreen() {
                   >
                     <span aria-hidden="true">{imp ? '🔴' : '🟢'}</span>
                     <Avatar player={info} size="sm" />
-                    <span className="min-w-0 flex-1 truncate font-extrabold text-white">
-                      {id === you.id ? 'Você' : info?.nickname}
-                      <span className="ml-2 text-xs font-bold text-ink-300">{imp ? 'impostor' : 'inocente'}</span>
+                    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                      <span className="truncate font-extrabold text-white">{id === you.id ? t('common.you') : info?.nickname}</span>
+                      <span className="shrink-0 text-xs font-bold text-ink-300">{t(imp ? 'result.roleImpostor' : 'result.roleInnocent')}</span>
                     </span>
                     <span className={cx('font-display text-2xl', points > 0 ? 'text-good-400' : 'text-ink-300')}>
                       +<CountUp from={0} to={points} delay={0.3 + i * 0.06} duration={0.6} />
@@ -339,9 +354,9 @@ export default function ResultScreen() {
           </Panel>
 
           <Panel>
-            <Leaderboard players={room.players} meId={you.id} gained={result.pointsDelta} title="Placar total" delay={0.2} />
+            <Leaderboard players={room.players} meId={you.id} gained={result.pointsDelta} title={t('result.total')} delay={0.2} />
             {!result.matchOver && result.targetScore > 0 && (
-              <p className="mt-3 text-center text-sm font-bold text-sun-400">🏁 Partida até {result.targetScore} pontos</p>
+              <p className="mt-3 text-center text-sm font-bold text-sun-400">{t('result.matchTo', { points: result.targetScore })}</p>
             )}
           </Panel>
 
@@ -349,41 +364,40 @@ export default function ResultScreen() {
             <Awards players={room.players} meId={you.id} />
           </Panel>
 
-          <Panel>
-            <VoteRecap game={game} playerInfo={playerInfo} meId={you.id} />
-          </Panel>
+          {game.voteHistory.length > 0 && (
+            <Panel>
+              <VoteRecap game={game} playerInfo={playerInfo} meId={you.id} />
+            </Panel>
+          )}
 
-          <Panel>
-            <h2 className="mb-3 font-display text-lg tracking-wide text-ink-200 uppercase">Todas as pistas</h2>
-            <ClueList game={game} playerInfo={playerInfo} meId={you.id} highlightIds={result.impostorIds} />
-          </Panel>
+          {hasWrittenClues(game) && (
+            <Panel>
+              <h2 className="mb-3 font-display text-lg tracking-wide text-ink-200 uppercase">{t('clues.all')}</h2>
+              <ClueList game={game} playerInfo={playerInfo} meId={you.id} highlightIds={result.impostorIds} />
+            </Panel>
+          )}
         </motion.div>
       )}
 
       {stage === 2 && (
-        <div className="fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-ink-950 via-ink-950/95 to-transparent px-4 pt-6 safe-bottom">
-          <div className="mx-auto grid max-w-md gap-2">
-            {you.isHost ? (
-              <Button size="xl" block onClick={() => act('again')} loading={busy === 'again'} disabled={Boolean(busy)}>
-                {result.matchOver ? '🏁 Nova partida' : '🔁 Jogar novamente'}
+        <BottomBar>
+          {you.isHost ? (
+            <Button size="xl" block onClick={() => run('again', actions.playAgain)} loading={busy === 'again'} disabled={Boolean(busy)}>
+              <span className="grid gap-0.5">
+                <span>{t(result.matchOver ? 'result.newMatch' : 'result.newGame')}</span>
+                <span className="font-sans text-xs font-bold tracking-normal normal-case opacity-85">{t('result.newGameHelp')}</span>
+              </span>
+            </Button>
+          ) : <WaitingForHost k="result.waiting" />}
+          <div className={cx('grid gap-2', you.isHost && 'grid-cols-2')}>
+            {you.isHost && (
+              <Button variant="ghost" size="md" className="px-2 text-sm" onClick={() => run('lobby', actions.toLobby)} loading={busy === 'lobby'} disabled={Boolean(busy)}>
+                {t('result.toLobby')}
               </Button>
-            ) : (
-              <div className="glass rounded-2xl px-4 py-3 text-center" role="status">
-                <p className="shimmer-text font-display text-lg">Aguardando o host começar outra rodada…</p>
-              </div>
             )}
-            <div className={cx('grid gap-2', you.isHost && 'grid-cols-2')}>
-              {you.isHost && (
-                <Button variant="ghost" size="md" onClick={() => act('lobby')} loading={busy === 'lobby'} disabled={Boolean(busy)}>
-                  ⚙️ Lobby
-                </Button>
-              )}
-              <Button variant="ghost" size="md" block onClick={actions.leaveRoom} aria-label="Sair da sala">
-                {you.isHost ? '🚪 Sair' : '🚪 Sair da sala'}
-              </Button>
-            </div>
+            <Button variant="ghost" size="md" block className="px-2 text-sm" onClick={actions.leaveRoom}>{t('result.leave')}</Button>
           </div>
-        </div>
+        </BottomBar>
       )}
     </div>
   );

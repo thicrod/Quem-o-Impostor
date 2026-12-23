@@ -1,14 +1,12 @@
 // Testes de integração: servidor real + 6 clientes Socket.IO.
-// Timers acelerados (TIMER_SCALE=0.05) para rodar partidas inteiras em segundos.
+// O jogo não tem cronômetro: quem avança cada fase é o host (ver host.test.js).
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Bot, createRoomWith, everyone, finishDiscussion, playClueRound, roles, setTestEnv, sleep,
-  startAndReveal, startServer, vote,
+  Bot, closeVoting, continueAfterVotes, createRoomWith, everyone, everyoneVotes, finishDiscussion, playClueRound,
+  roles, sleep, startAndReveal, startServer, vote, voteAndContinue,
 } from './helpers.js';
-
-setTestEnv();
 
 let server;
 const bots = [];
@@ -31,16 +29,13 @@ async function sixPlayers(settings = {}) {
   track(room.bots);
   if (Object.keys(settings).length) {
     const res = await room.host.request('settings:update', settings);
-    assert.equal(res.ok, true, res.message);
+    assert.equal(res.ok, true, res.code);
   }
   return room;
 }
 
-/** Plano de votos: todo mundo vota no alvo; o alvo vota em outra pessoa. */
-function everyoneVotes(allBots, target) {
-  const other = allBots.find((b) => b !== target);
-  return Object.fromEntries(allBots.map((b) => [b.nickname, b === target ? other.nickname : target.nickname]));
-}
+/** Tema sorteado: ninguém recebe, então o teste espia direto na sala do servidor. */
+const categoryOf = (code) => server.manager.rooms.get(code).game.category;
 
 describe('fluxo completo com 6 jogadores', () => {
   test('lobby → carta → pistas → discussão → votação → resultado (grupo acerta, impostor erra)', async () => {
@@ -55,10 +50,10 @@ describe('fluxo completo com 6 jogadores', () => {
     assert.equal(innocents.length, 5);
     for (const b of innocents) assert.equal(b.card.word, secret, 'inocentes têm a mesma palavra');
     assert.ok(impostor.card.word && impostor.card.word !== secret, 'impostor recebe palavra parecida');
-    assert.equal(host.state.game.category.key, 'comida');
+    assert.equal(categoryOf(code), 'comida');
 
     // Pista da própria palavra (e variações) é recusada pelo servidor
-    await host.waitFor((b) => b.state.game.currentTurnId && !b.state.game.intro, { label: 'primeira vez' });
+    await host.waitFor((b) => b.state.game.currentTurnId, { label: 'primeira vez' });
     const first = six.find((b) => b.id === host.state.game.currentTurnId);
     const notTurn = six.find((b) => b !== first);
     assert.equal((await notTurn.request('clue:submit', { text: 'qualquer' })).code, 'NOT_YOUR_TURN');
@@ -90,11 +85,11 @@ describe('fluxo completo com 6 jogadores', () => {
     assert.equal(six[5].state.you.votedFor, null);
     await vote(six, Object.fromEntries(Object.entries(everyoneVotes(six, impostor)).slice(3)));
 
-    await host.waitPhase('voteReveal');
-    const record = host.state.game.voteHistory.at(-1);
+    const record = await closeVoting(six);
     assert.equal(record.eliminatedId, impostor.id);
     assert.equal(record.tallies[impostor.id], 5);
 
+    await continueAfterVotes(six, 'lastChance');
     await impostor.waitPhase('lastChance');
     const wrong = await impostor.request('guess:submit', { text: 'palavraerrada' });
     assert.equal(wrong.ok, true);
@@ -120,7 +115,7 @@ describe('fluxo completo com 6 jogadores', () => {
     assert.equal(again.ok, true);
     await everyone(six, (b) => b.waitFor((x) => x.state.phase === 'reveal' && x.state.game.number === 2, { label: 'rodada 2' }));
     assert.equal(host.state.players.length, 6);
-    assert.deepEqual(host.state.settings.categories, ['comida']);
+    assert.deepEqual(server.manager.rooms.get(code).settings.categories, ['comida']);
     assert.equal(host.state.players.find((p) => p.id === innocents[0].id).score, 2);
     const newSecret = six.find((b) => b.card.role === 'innocent').card.word;
     assert.notEqual(newSecret, secret, 'palavra nova');
@@ -134,7 +129,7 @@ describe('fluxo completo com 6 jogadores', () => {
     assert.equal(impostor.card.word, null, 'modo sem palavra: impostor não recebe palavra');
     await playClueRound(six);
     await finishDiscussion(six);
-    await vote(six, everyoneVotes(six, impostor));
+    await voteAndContinue(six, everyoneVotes(six, impostor), 'lastChance');
     await impostor.waitPhase('lastChance');
     // palpite com acento/caixa diferentes ainda vale
     const guess = secret.toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -155,8 +150,7 @@ describe('fluxo completo com 6 jogadores', () => {
     const { impostor, innocents } = roles(six);
     await playClueRound(six);
     await finishDiscussion(six);
-    await vote(six, everyoneVotes(six, innocents[0]));
-    await host.waitPhase('result', { timeout: 8000 });
+    await voteAndContinue(six, everyoneVotes(six, innocents[0]), 'result');
     const { result } = host.state.game;
     assert.equal(result.outcome, 'escaped');
     assert.equal(result.reason, 'wrongVote');
@@ -180,12 +174,12 @@ describe('fluxo completo com 6 jogadores', () => {
     assert.equal(host.state.game.impostorCount, 2);
   });
 
-  test('categoria aleatória é sorteada pelo servidor e exibida', async () => {
-    const { bots: six, host } = await sixPlayers({ category: 'aleatoria' });
+  test('categoria aleatória é sorteada pelo servidor', async () => {
+    const { bots: six, host, code } = await sixPlayers({ category: 'aleatoria' });
+    await host.waitFor((b) => b.state.settings.categories.length > 30, { label: 'todas as categorias' });
     await startAndReveal(six);
-    const cat = host.state.game.category;
-    assert.ok(cat.key !== 'aleatoria' && cat.label && cat.emoji);
-    assert.equal(host.state.game.randomCategory, true);
+    assert.ok(host.state.phase === 'clues' && categoryOf(code) !== 'aleatoria');
+    assert.ok(server.manager.wordBank.categories.has(categoryOf(code)));
   });
 });
 
@@ -197,8 +191,7 @@ describe('segurança e autoridade do servidor', () => {
     const similar = impostor.card.word;
     await playClueRound(six);
     await finishDiscussion(six);
-    await vote(six, everyoneVotes(six, innocents[0]));
-    await host.waitPhase('result', { timeout: 8000 });
+    await voteAndContinue(six, everyoneVotes(six, innocents[0]), 'result');
     const beforeResult = (bot) => bot.received.filter((r) => r.event !== 'room:state' || r.payload.phase !== 'result');
     const leaks = (bot, word) => beforeResult(bot).some((r) => JSON.stringify(r.payload ?? '').includes(`"${word}"`));
     assert.equal(leaks(impostor, secret), false, 'impostor não recebe a palavra secreta');
@@ -216,7 +209,7 @@ describe('segurança e autoridade do servidor', () => {
     const guest = six[1];
     assert.equal((await guest.request('game:start')).code, 'NOT_HOST');
     assert.equal((await guest.request('settings:update', { category: 'filmes' })).code, 'NOT_HOST');
-    assert.equal((await host.request('settings:update', { clueSeconds: 999 })).ok, false);
+    assert.equal((await host.request('settings:update', { clueRounds: 999 })).ok, false);
     assert.equal((await host.request('settings:update', { category: 'naoexiste' })).code, 'BAD_SETTING');
     assert.equal((await host.request('settings:update', {})).code, 'BAD_SETTING');
     assert.equal((await guest.request('chat:send', { text: 'oi' })).code, 'WRONG_PHASE');
@@ -257,7 +250,8 @@ describe('segurança e autoridade do servidor', () => {
     for (const [event, payload] of garbage) {
       const res = await bot.request(event, payload);
       assert.equal(res.ok, false, `${event} deveria falhar`);
-      assert.ok(res.message && !/at .*\.js/.test(res.message), 'sem stack trace');
+      assert.match(res.code, /^[A-Z_]+$/);
+      assert.ok(!/\.js|at /.test(JSON.stringify(res)), 'sem stack trace');
     }
     // evento desconhecido e emit sem callback: ignorados
     bot.socket.emit('admin:giveMePoints', { points: 999 });
@@ -317,7 +311,7 @@ describe('validações de entrada na sala', () => {
 describe('reconexão', () => {
   test('cair e voltar no lobby, pistas, discussão e votação mantém sala, papel e pontos', async () => {
     const { bots: six, host, code } = await sixPlayers({
-      category: 'objetos', impostorMode: 'similar', clueSeconds: 60, discussionMode: 'chat',
+      category: 'objetos', impostorMode: 'similar', discussionMode: 'chat',
     });
     const victim = six[3];
     const originalId = victim.id;
@@ -369,9 +363,10 @@ describe('reconexão', () => {
     const rest = others.filter((b) => b !== target && !firstVoters.includes(b));
     await vote(rest, Object.fromEntries(rest.map((b) => [b.nickname, target.nickname])), six);
     await target.request('vote:cast', { targetId: six.find((b) => b !== target).id });
-    await host.waitPhase('voteReveal');
-    assert.equal(host.state.game.voteHistory.at(-1).eliminatedId, target.id);
-    await host.waitPhase('result', { timeout: 8000 });
+    assert.equal((await closeVoting(six)).eliminatedId, target.id);
+    await continueAfterVotes(six);
+    if (target === impostor) await impostor.request('guess:submit', { text: 'palpiteerrado' });
+    await host.waitPhase('result');
     const scoreBefore = host.state.players.find((p) => p.id === originalId).score;
 
     // Resultado: fecha e reabre o "navegador" e mantém a pontuação
@@ -401,20 +396,21 @@ describe('reconexão', () => {
 });
 
 describe('host', () => {
-  test('host cai → cargo passa para o próximo conectado; ao voltar não recupera', async () => {
+  test('host cai → cargo passa para o próximo conectado; ao voltar, recupera', async () => {
     const { bots: four, host, code } = await createRoomWith(server.url, 4, { names: ['Host1', 'Seg2', 'Ter3', 'Qua4'] });
     track(four);
     const hostId = host.id;
     host.disconnect();
     await four[1].waitFor((b) => b.state.hostId !== hostId, { label: 'novo host', timeout: 4000 });
     assert.equal(four[1].state.hostId, four[1].id, 'próximo por ordem de entrada');
-    await four[2].waitFor((b) => b.notices.some((n) => n.kind === 'host' && n.text.includes('Seg2')), { label: 'aviso de novo host' });
+    await four[2].waitFor((b) => b.notices.some((n) => n.kind === 'host' && n.params.name === 'Seg2'), { label: 'aviso de novo host' });
     assert.equal(four[1].state.you.isHost, true);
     await host.reconnect();
     assert.equal((await host.resume(code)).ok, true);
-    await host.waitFor((b) => b.state?.you);
-    assert.equal(host.state.you.isHost, false, 'não recupera o cargo');
-    assert.equal((await host.request('game:start')).code, 'NOT_HOST');
+    await host.waitFor((b) => b.state?.you.isHost, { label: 'recupera o cargo' });
+    await four[1].waitFor((b) => !b.state.you.isHost, { label: 'quem segurava devolve' });
+    assert.equal((await four[1].request('game:start')).code, 'NOT_HOST');
+    assert.equal((await host.request('game:start')).ok, true, 'e volta a conduzir o jogo');
   });
 
   test('host sai da sala → transferência imediata', async () => {
@@ -435,9 +431,9 @@ describe('host', () => {
   });
 });
 
-describe('saídas e timers', () => {
+describe('saídas no meio da rodada', () => {
   test('inocente sai durante as pistas: o jogo continua; impostor sai: rodada cancelada', async () => {
-    const { bots: six, host } = await sixPlayers({ clueSeconds: 60 });
+    const { bots: six, host } = await sixPlayers();
     await startAndReveal(six);
     const { impostor, innocents } = roles(six);
     const leaver = innocents.find((b) => b !== host);
@@ -455,22 +451,55 @@ describe('saídas e timers', () => {
     }
   });
 
-  test('timers do servidor: vez sem pista é pulada e votação encerra no tempo', async () => {
-    const { bots: three, host } = await createRoomWith(server.url, 3, { names: ['Lento1', 'Lento2', 'Lento3'] });
-    track(three);
-    await host.request('settings:update', { clueSeconds: 20, discussionSeconds: 45 });
-    await startAndReveal(three);
-    // ninguém manda pista: 3 vezes puladas pelo timer (20s * 0.05 = 1s cada)
-    await host.waitPhase('discussion', { timeout: 8000 });
-    assert.equal(host.state.game.clues.filter((c) => c.skipped).length, 3);
-    await host.waitPhase('voting', { timeout: 6000 });
-    assert.ok(host.state.timer.remainingMs > 0 && host.state.timer.remainingMs <= host.state.timer.durationMs);
-    await host.waitPhase('voteReveal', { timeout: 6000 });
-    const rec = host.state.game.voteHistory.at(-1);
-    assert.equal(rec.verdict, 'noVotes', 'sem votos = ninguém sai');
-    assert.equal(rec.eliminatedId, null);
-    await host.waitPhase('tie', { timeout: 6000 });
-    await host.waitFor((b) => b.state.phase === 'clues' && b.state.game.round === 2, { label: 'rodada 2', timeout: 6000 });
+  test('quem está na vez sai da sala: a vez passa para o próximo da ordem', async () => {
+    const { bots: six, host } = await sixPlayers();
+    await startAndReveal(six);
+    const { impostor } = roles(six);
+    // avança até a vez de um inocente que não seja o host
+    let current = six.find((b) => b.id === host.state.game.currentTurnId);
+    while (current === host || current === impostor) {
+      const { turnIndex } = host.state.game;
+      await current.request('clue:submit', { text: `pista${turnIndex}` });
+      await host.waitFor((b) => b.state.game.turnIndex === turnIndex + 1, { label: 'próxima vez' });
+      current = six.find((b) => b.id === host.state.game.currentTurnId);
+    }
+    const { turnOrder, turnIndex } = host.state.game;
+    const nextId = turnOrder[turnIndex + 1] ?? null;
+    await current.request('room:leave');
+    await host.waitFor((b) => b.state.players.length === 5, { label: 'saiu' });
+    assert.equal(host.state.phase, 'clues');
+    assert.equal(host.state.game.currentTurnId, nextId);
+    assert.equal(host.state.game.cluesDone, nextId === null);
+  });
+
+  test('impostor eliminado sai enquanto os votos estão na tela: o grupo vence quando o host continua', async () => {
+    const { bots: six } = await sixPlayers();
+    await startAndReveal(six);
+    const { impostor } = roles(six);
+    await playClueRound(six);
+    await finishDiscussion(six);
+    await vote(six, everyoneVotes(six, impostor));
+    await closeVoting(six);
+    await impostor.request('room:leave');
+    const rest = six.filter((b) => b !== impostor);
+    await everyone(rest, (b) => b.waitFor((x) => x.state.players.length === 5, { label: 'saiu' }));
+    const host = rest.find((b) => b.state.you.isHost);
+    assert.equal(host.state.phase, 'voteReveal', 'os votos continuam na tela');
+    await continueAfterVotes(rest, 'result');
+    assert.equal(host.state.game.result.outcome, 'caught');
+  });
+
+  test('impostor eliminado sai antes de palpitar: o grupo vence', async () => {
+    const { bots: six, host } = await sixPlayers();
+    await startAndReveal(six);
+    const { impostor } = roles(six);
+    await playClueRound(six);
+    await finishDiscussion(six);
+    await voteAndContinue(six, everyoneVotes(six, impostor), 'lastChance');
+    const witness = six.find((b) => b !== impostor && b !== host);
+    await impostor.request('room:leave');
+    await witness.waitPhase('result');
+    assert.equal(witness.state.game.result.outcome, 'caught');
   });
 });
 
@@ -485,8 +514,7 @@ describe('várias salas simultâneas', () => {
       await playClueRound(three);
       await finishDiscussion(three);
       const { impostor } = roles(three);
-      await vote(three, everyoneVotes(three, impostor));
-      await three[0].waitFor((b) => ['lastChance', 'result'].includes(b.state.phase), { timeout: 8000 });
+      await voteAndContinue(three, everyoneVotes(three, impostor), 'lastChance');
     }));
     const stats = server.manager.stats();
     assert.ok(stats.rooms >= 20);

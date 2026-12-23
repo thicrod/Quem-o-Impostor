@@ -102,7 +102,15 @@
   input::placeholder { color: rgb(201 195 239 / 0.55); }
 }
 
+/* Celular deitado (ou janela bem baixa): não cabe uma tela inteira de altura fixa. */
+@custom-variant short (@media (max-height: 500px));
+
 @layer components {
+  /* Coluna única nunca passa da largura da caixa. No padrão do navegador ela cresce até caber o
+     maior texto que não quebra: um apelido comprido empurrava a página inteira para fora da tela.
+     (`grid-cols-*` continua valendo.) */
+  .grid { grid-template-columns: minmax(0, 1fr); }
+
   /* Fundo com "bolhas" de luz (só transform = barato para a GPU). */
   .app-bg {
     position: fixed;

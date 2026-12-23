@@ -1,18 +1,70 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { Rich, useI18n } from '../i18n/react.jsx';
 import { useGame, useRoom } from '../hooks/useGame.jsx';
+import { joinNames } from '../lib/format.js';
 import { playSound, vibrate } from '../lib/sound.js';
 import { Avatar, Button, Chip, cx } from '../components/ui.jsx';
-import { TimerRing } from '../components/Timer.jsx';
 import { DoneRow } from '../components/SeenProgress.jsx';
 import { cluesByPlayer } from '../components/ClueList.jsx';
+import { BottomBar, ConfirmStep, HostPanel, WaitingForHost, useHostAction } from '../components/HostBar.jsx';
 import { SpectatorBanner } from '../components/Shell.jsx';
 import { MarkBadge } from '../components/PlayerStrip.jsx';
 import { useNotes } from '../lib/notes.js';
 
 const SKIP = 'skip';
 
+/** A votação só termina quando o host revela os votos (ou pula a votação). */
+function HostVotingControls({ game, playerInfo }) {
+  const { t } = useI18n();
+  const { actions } = useGame();
+  const { busy, run } = useHostAction();
+  const [asking, setAsking] = useState(null); // 'close' | 'skip'
+  const missing = game.participants.filter((id) => !game.votedIds.includes(id)).map(playerInfo);
+  const reveal = () => run('close', actions.closeVoting);
+  return (
+    <HostPanel note={missing.length ? undefined : t('voting.allVoted')}>
+      <div className="grid grid-cols-[3fr_2fr] gap-2">
+        <Button
+          variant={missing.length ? 'secondary' : 'primary'}
+          size="sm"
+          className="px-2"
+          loading={busy === 'close'}
+          disabled={Boolean(busy)}
+          onClick={() => (missing.length ? setAsking('close') : reveal())}
+        >
+          {t('voting.revealVotes', { n: game.votedIds.length, total: game.participants.length })}
+        </Button>
+        <Button variant="ghost" size="sm" className="px-2" disabled={Boolean(busy)} onClick={() => setAsking('skip')}>
+          {t('discussion.skipVoting')}
+        </Button>
+      </div>
+      <ConfirmStep
+        open={asking === 'close'}
+        title={t('voting.closeTitle')}
+        busy={busy === 'close'}
+        onConfirm={reveal}
+        onClose={() => setAsking(null)}
+      >
+        <Rich k="voting.closeText" vars={{ names: joinNames(missing) }} />
+      </ConfirmStep>
+      <ConfirmStep
+        open={asking === 'skip'}
+        title={t('discussion.skipTitle')}
+        confirmLabel={t('discussion.skipVoting')}
+        cancelLabel={t('voting.keepVoting')}
+        busy={busy === 'skip'}
+        onConfirm={() => run('skip', actions.skipVoting)}
+        onClose={() => setAsking(null)}
+      >
+        {t('discussion.skipTextVoting')}
+      </ConfirmStep>
+    </HostPanel>
+  );
+}
+
 export default function VotingScreen() {
+  const { t } = useI18n();
   const room = useRoom();
   const { actions } = useGame();
   const { game, you, playerInfo } = room;
@@ -26,6 +78,7 @@ export default function VotingScreen() {
   const skipped = voted === SKIP;
   const skipChosen = (voted || selected) === SKIP;
   const tiedNames = [...tied].map((id) => playerInfo(id)?.nickname).filter(Boolean);
+  const canVote = you.isParticipant && !voted;
 
   const confirm = async () => {
     if (!selected) return;
@@ -37,21 +90,24 @@ export default function VotingScreen() {
       vibrate(40);
     } else {
       playSound('error');
-      actions.toast(res.message, 'error');
+      actions.toastError(res);
     }
   };
 
+  const optionLabel = (id) => {
+    const name = id === you.id ? t('voting.optionMe', { name: playerInfo(id)?.nickname }) : playerInfo(id)?.nickname;
+    if (game.playMode === 'call') return t('voting.optionPlain', { name });
+    return t('voting.option', { name, clues: (clues[id] || []).join(', ') || t('voting.noClues') });
+  };
+
   return (
-    <div className="grid gap-4 pb-36">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-xs font-extrabold tracking-[0.25em] text-hot-400 uppercase">
-            Votação · Rodada {game.round}
-            {game.anonymousVotes && <span className="ml-2 text-sky-400">· 🕶️ Secreta</span>}
-          </p>
-          <h1 className="font-display text-[2.1rem] leading-none text-white text-outline sm:text-5xl">QUEM É O IMPOSTOR?</h1>
-        </div>
-        <TimerRing size={70} tick={!voted && you.isParticipant} label="Tempo para votar" />
+    <div className={cx('grid gap-4', you.isHost ? (canVote ? 'pb-60' : 'pb-44') : 'pb-36')}>
+      <div>
+        <p className="text-xs font-extrabold tracking-[0.25em] text-hot-400 uppercase">
+          {t('voting.kicker', { n: game.round })}
+          {game.anonymousVotes && <span className="ml-2 text-sky-400">· {t('voting.secret')}</span>}
+        </p>
+        <h1 className="font-display text-[2.1rem] leading-none text-white text-outline sm:text-5xl">{t('voting.title')}</h1>
       </div>
 
       {!you.isParticipant && <SpectatorBanner />}
@@ -59,8 +115,8 @@ export default function VotingScreen() {
       {tiedNames.length > 0 && (
         <p className="rounded-2xl border border-sun-400/40 bg-sun-400/10 px-4 py-2.5 text-sm font-bold text-sun-400">
           {tiedNames.length === 1
-            ? `⚡ ${tiedNames[0]} empatou com o “pular” na votação anterior`
-            : `⚡ Empataram na votação anterior: ${tiedNames.join(' e ')}`}
+            ? t('voting.tiedWithSkip', { name: tiedNames[0] })
+            : t('voting.tiedBefore', { names: tiedNames.join(', ') })}
         </p>
       )}
 
@@ -73,30 +129,29 @@ export default function VotingScreen() {
             className="rounded-3xl border-2 border-good-400/60 bg-good-500/12 px-4 py-3 text-center"
             role="status"
           >
-            <p className="font-display text-2xl text-good-400">✓ VOTO CONFIRMADO</p>
+            <p className="font-display text-2xl text-good-400">{t('voting.confirmed')}</p>
             <p className="text-sm text-ink-200">
-              {skipped
-                ? <>Você <strong className="text-white">pulou</strong> o voto.</>
-                : <>Você votou em <strong className="text-white">{playerInfo(voted)?.nickname}</strong>.</>}{' '}
-              {game.anonymousVotes ? 'Só a contagem será revelada — seu voto fica em segredo.' : 'Os votos aparecem juntos no final.'}
+              {skipped ? <Rich k="voting.youSkipped" /> : <Rich k="voting.youVoted" vars={{ name: playerInfo(voted)?.nickname }} />}{' '}
+              {t(game.anonymousVotes ? 'voting.revealSecret' : 'voting.revealLater')}
             </p>
           </motion.div>
         ) : you.isParticipant ? (
           <motion.p key="choose" className="text-center font-display text-xl text-ink-200" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-            👇 Escolha um jogador ou pule
+            {t('voting.choose')}
           </motion.p>
         ) : null}
       </AnimatePresence>
 
-      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Jogadores para votar">
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" role="radiogroup" aria-label={t('voting.listLabel')}>
         {game.participants.map((id, i) => {
           const p = playerInfo(id);
           const isMe = id === you.id;
           const chosen = (voted || selected) === id;
-          const disabled = isMe || Boolean(voted) || !you.isParticipant;
+          const disabled = isMe || !canVote;
           return (
             <motion.li
               key={id}
+              role="presentation"
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.05 }}
@@ -105,7 +160,7 @@ export default function VotingScreen() {
                 type="button"
                 role="radio"
                 aria-checked={chosen}
-                aria-label={`${p?.nickname}${isMe ? ' (você)' : ''}. Pistas: ${(clues[id] || []).join(', ') || 'nenhuma'}`}
+                aria-label={optionLabel(id)}
                 disabled={disabled}
                 whileTap={disabled ? undefined : { scale: 0.95 }}
                 onClick={() => {
@@ -126,13 +181,13 @@ export default function VotingScreen() {
                     layoutId="vote-mark"
                     className="absolute -top-3 right-3 rounded-full bg-hot-500 px-2.5 py-0.5 text-xs font-black text-white"
                   >
-                    {voted ? 'SEU VOTO' : 'ESCOLHIDO'}
+                    {t(voted ? 'voting.yourVote' : 'voting.chosen')}
                   </motion.span>
                 )}
                 <MarkBadge mark={marks[id]} className="absolute top-2 left-2" />
                 <Avatar player={p} size="lg" showStatus />
                 <span className="w-full truncate text-lg font-extrabold text-white">{p?.nickname}</span>
-                {isMe && <Chip tone="hot">Você</Chip>}
+                {isMe && <Chip tone="hot">{t('common.you')}</Chip>}
                 <span className="flex flex-wrap justify-center gap-1">
                   {(clues[id] || []).map((c, idx) => (
                     <span key={idx} className="rounded-lg bg-ink-950/60 px-2 py-0.5 text-xs font-bold text-ink-100">{c}</span>
@@ -142,8 +197,9 @@ export default function VotingScreen() {
             </motion.li>
           );
         })}
-        {/* Pular: se o "pular" vencer ou empatar no topo, ninguém sai e rola outra rodada */}
+        {/* Pular: se o "pular" vencer ou empatar no topo, ninguém sai */}
         <motion.li
+          role="presentation"
           className="col-span-2 sm:col-span-3"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -153,9 +209,9 @@ export default function VotingScreen() {
             type="button"
             role="radio"
             aria-checked={skipChosen}
-            aria-label="Pular voto. Se o pular ganhar ou empatar, ninguém sai e rola outra rodada."
-            disabled={Boolean(voted) || !you.isParticipant}
-            whileTap={voted || !you.isParticipant ? undefined : { scale: 0.97 }}
+            aria-label={t('voting.skipLabel')}
+            disabled={!canVote}
+            whileTap={canVote ? { scale: 0.97 } : undefined}
             onClick={() => {
               setSelected(SKIP);
               playSound('click');
@@ -170,31 +226,32 @@ export default function VotingScreen() {
                 layoutId="vote-mark"
                 className="absolute -top-3 right-3 rounded-full bg-sky-400 px-2.5 py-0.5 text-xs font-black text-ink-950"
               >
-                {voted ? 'SEU VOTO' : 'ESCOLHIDO'}
+                {t(voted ? 'voting.yourVote' : 'voting.chosen')}
               </motion.span>
             )}
             <span className="grid size-12 shrink-0 place-items-center rounded-full bg-white/8 text-2xl" aria-hidden="true">⏭️</span>
             <span className="min-w-0">
-              <span className="block font-display text-xl text-white">Pular voto</span>
-              <span className="block text-xs text-ink-300">Se o “pular” ganhar ou empatar, ninguém sai e rola outra rodada.</span>
+              <span className="block font-display text-xl text-white">{t('voting.skip')}</span>
+              <span className="block text-xs text-ink-300">{t('voting.skipHelp')}</span>
             </span>
           </motion.button>
         </motion.li>
       </ul>
 
       <div className="glass rounded-3xl p-4">
-        <DoneRow ids={game.participants} doneIds={game.votedIds} playerInfo={playerInfo} label="Já votaram:" />
+        <DoneRow ids={game.participants} doneIds={game.votedIds} playerInfo={playerInfo} label={t('voting.voted')} />
       </div>
 
-      {you.isParticipant && !voted && (
-        <div className="fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-ink-950 via-ink-950/95 to-transparent px-4 pt-6 safe-bottom">
-          <div className="mx-auto max-w-md">
-            <Button size="xl" block disabled={!selected} loading={sending} onClick={confirm}>
-              {target ? `Votar em ${target.nickname}` : selected === SKIP ? '⏭️ Pular voto' : 'Escolha um jogador ou pule'}
-            </Button>
-          </div>
-        </div>
-      )}
+      <BottomBar>
+        {canVote && (
+          <Button size={you.isHost ? 'lg' : 'xl'} block disabled={!selected} loading={sending} onClick={confirm}>
+            <span className="truncate">
+              {target ? t('voting.voteFor', { name: target.nickname }) : t(selected === SKIP ? 'voting.confirmSkip' : 'voting.pickFirst')}
+            </span>
+          </Button>
+        )}
+        {you.isHost ? <HostVotingControls game={game} playerInfo={playerInfo} /> : !canVote && <WaitingForHost />}
+      </BottomBar>
     </div>
   );
 }

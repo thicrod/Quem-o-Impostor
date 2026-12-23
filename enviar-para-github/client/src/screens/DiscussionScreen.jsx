@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { useGame, useRoom } from '../hooks/useGame.jsx';
 import { Avatar, Button, Chip, cx } from '../components/ui.jsx';
-import { TimerRing } from '../components/Timer.jsx';
 import { ChatInput, ChatMessages } from '../components/Chat.jsx';
-import { ClueList } from '../components/ClueList.jsx';
-import { Modal, SpectatorBanner } from '../components/Shell.jsx';
+import { ClueList, hasWrittenClues } from '../components/ClueList.jsx';
+import { ConfirmStep, HostPanel, WaitingForHost, useHostAction } from '../components/HostBar.jsx';
+import { SpectatorBanner } from '../components/Shell.jsx';
 import { PlayerStrip } from '../components/PlayerStrip.jsx';
 import { ReactionBar } from '../components/Reactions.jsx';
 
 function ClueStrip({ game, playerInfo }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const clues = game.clues;
   return (
@@ -20,20 +22,18 @@ function ClueStrip({ game, playerInfo }) {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span>📝 Pistas ({clues.filter((c) => !c.skipped).length})</span>
-        <span aria-hidden="true">{open ? 'Recolher ▴' : 'Ver todas ▾'}</span>
+        <span>{t('clues.count', { count: clues.filter((c) => c.text).length })}</span>
+        <span aria-hidden="true">{t(open ? 'clues.collapse' : 'clues.seeAll')}</span>
       </button>
-      <ul className={cx('gap-1.5 px-3 pb-2.5', open ? 'grid grid-cols-2' : 'no-scrollbar flex overflow-x-auto')}>
+      <ul className={cx('relative gap-1.5 px-3 pb-2.5', open ? 'grid grid-cols-2' : 'no-scrollbar flex overflow-x-auto')}>
         {clues.map((c) => {
           const p = playerInfo(c.playerId);
           return (
-            <li key={`${c.pass ?? c.round}-${c.playerId}`} className="flex shrink-0 items-center gap-1.5 rounded-xl bg-ink-950/60 py-1 pr-2.5 pl-1">
+            <li key={`${c.pass}-${c.playerId}`} className="flex shrink-0 items-center gap-1.5 rounded-xl bg-ink-950/60 py-1 pr-2.5 pl-1">
               <Avatar player={p} size="xs" />
               <span className="max-w-28 truncate text-sm">
                 <span className="font-bold text-ink-300">{p?.nickname}:</span>{' '}
-                <span className={cx('font-extrabold', c.skipped ? 'text-ink-300 italic' : 'text-white')}>
-                  {c.skipped ? '—' : c.text}
-                </span>
+                <span className={cx('font-extrabold', c.text ? 'text-white' : 'text-ink-300 italic')}>{c.text ?? '—'}</span>
               </span>
             </li>
           );
@@ -43,12 +43,18 @@ function ClueStrip({ game, playerInfo }) {
   );
 }
 
-/** Aviso do modo chamada: a conversa acontece por voz, fora do app. */
-function CallBanner({ untimed }) {
+/** Conversa por voz: o app só lembra que a discussão acontece na chamada. */
+function CallBanner({ big }) {
+  const { t } = useI18n();
   return (
-    // Em telas baixas (iPhone SE) o aviso some: o subtítulo já diz para falar na chamada.
-    <div className="glass flex items-center gap-3 rounded-2xl px-4 py-3 [@media(max-height:720px)]:hidden">
-      <span className="relative grid size-12 shrink-0 place-items-center rounded-full bg-good-500/15 text-2xl" aria-hidden="true">
+    <div
+      className={cx(
+        'glass flex items-center gap-3 rounded-3xl px-4',
+        // Com as pistas na tela, em celulares baixos o aviso some: o subtítulo já diz para falar na chamada.
+        big ? 'min-h-0 flex-1 flex-col justify-center overflow-hidden text-center [@media(max-height:720px)]:gap-2' : 'py-3 [@media(max-height:720px)]:hidden',
+      )}
+    >
+      <span className={cx('relative grid shrink-0 place-items-center rounded-full bg-good-500/15', big ? 'size-24 text-5xl [@media(max-height:720px)]:size-14 [@media(max-height:720px)]:text-2xl' : 'size-12 text-2xl')} aria-hidden="true">
         <motion.span
           className="absolute inset-0 rounded-full border-2 border-good-400/60"
           animate={{ scale: [1, 1.35], opacity: [0.8, 0] }}
@@ -57,70 +63,86 @@ function CallBanner({ untimed }) {
         📞
       </span>
       <div className="min-w-0">
-        <p className="font-display text-xl leading-tight text-white">Conversem na chamada!</p>
-        <p className="text-[13px] leading-snug text-ink-200">
-          {untimed
-            ? 'Sem limite de tempo: a votação abre quando todos estiverem prontos.'
-            : 'Quando todos estiverem prontos, a votação abre antes do tempo.'}
-        </p>
+        <p className={cx('font-display leading-tight text-white', big ? 'text-3xl' : 'text-xl')}>{t('discussion.callTitle')}</p>
+        <p className={cx('leading-snug text-ink-200', big ? 'mt-1 text-sm' : 'text-[13px]')}>{t('discussion.callText')}</p>
       </div>
     </div>
   );
 }
 
+/** O host abre a votação ou pula ela inteira. Quantos estão prontos é só uma referência. */
+function HostDiscussionControls({ ready, total }) {
+  const { t } = useI18n();
+  const { actions } = useGame();
+  const { busy, run } = useHostAction();
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <HostPanel note={ready === total ? t('discussion.allReady') : t('discussion.readyNote', { n: ready, total })}>
+      <div className="grid grid-cols-2 gap-2">
+        <Button size="sm" className="px-2" loading={busy === 'open'} disabled={Boolean(busy)} onClick={() => run('open', actions.startVoting)}>
+          {t('discussion.openVoting')}
+        </Button>
+        <Button variant="ghost" size="sm" className="px-2" disabled={Boolean(busy)} onClick={() => setConfirming(true)}>
+          {t('discussion.skipVoting')}
+        </Button>
+      </div>
+      <ConfirmStep
+        open={confirming}
+        title={t('discussion.skipTitle')}
+        confirmLabel={t('discussion.skipVoting')}
+        cancelLabel={t('discussion.keepTalking')}
+        busy={busy === 'skip'}
+        onConfirm={() => run('skip', actions.skipVoting)}
+        onClose={() => setConfirming(false)}
+      >
+        {t('discussion.skipText')}
+      </ConfirmStep>
+    </HostPanel>
+  );
+}
+
 export default function DiscussionScreen() {
+  const { t } = useI18n();
   const room = useRoom();
   const { actions } = useGame();
   const { game, you, playerInfo } = room;
-  const [confirmVote, setConfirmVote] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const readyCount = game.readyIds.length;
-  const total = game.participants.length;
-  const callMode = game.discussionMode === 'call';
-  const untimed = game.discussionSeconds === 0;
-
-  const openVoting = async () => {
-    setOpening(true);
-    const res = await actions.startVotingNow();
-    setOpening(false);
-    setConfirmVote(false);
-    if (!res.ok) actions.toast(res.message, 'error');
-  };
+  const byVoice = game.discussionMode === 'call';
+  const written = hasWrittenClues(game);
+  // "Pronto para votar" é um recado para o host: ele mesmo não entra na conta.
+  const waitingFor = game.participants.filter((id) => id !== room.hostId);
+  const ready = waitingFor.filter((id) => game.readyIds.includes(id)).length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 pb-2">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-4xl leading-none text-white text-outline">DISCUSSÃO</h1>
-          <p className="mt-1 text-sm text-ink-200">
-            {callMode ? 'Quem está blefando? Falem na chamada!' : 'Quem está blefando? Converse e desconfie!'}
-          </p>
-        </div>
-        <TimerRing size={78} format="clock" tick label="Tempo de discussão" whenStopped="∞" />
+      <div>
+        <h1 className="font-display text-4xl leading-none text-white text-outline">{t('discussion.title')}</h1>
+        <p className="mt-1 text-sm text-ink-200 [@media(max-height:720px)]:hidden">{t(byVoice ? 'discussion.subtitleCall' : 'discussion.subtitleChat')}</p>
       </div>
 
       {!you.isParticipant && <SpectatorBanner />}
 
       <PlayerStrip room={room} />
 
-      {callMode ? (
+      {byVoice ? (
         <>
-          <CallBanner untimed={untimed} />
-          <section className="glass min-h-0 flex-1 overflow-y-auto rounded-3xl p-3" aria-label="Pistas da rodada">
-            <h2 className="mb-2 px-1 font-display text-lg tracking-wide text-ink-200 uppercase">📝 Pistas</h2>
-            <ClueList game={game} playerInfo={playerInfo} meId={you.id} />
-          </section>
+          <CallBanner big={!written} />
+          {written && (
+            <section className="glass min-h-0 flex-1 overflow-y-auto rounded-3xl p-3" aria-label={t('clues.listTitle')}>
+              <h2 className="mb-2 px-1 font-display text-lg tracking-wide text-ink-200 uppercase">📝 {t('clues.listTitle')}</h2>
+              <ClueList game={game} playerInfo={playerInfo} meId={you.id} />
+            </section>
+          )}
         </>
       ) : (
         <>
           <ClueStrip game={game} playerInfo={playerInfo} />
-          <ChatMessages className="glass flex-1 rounded-3xl px-2" />
+          <ChatMessages className="glass flex-1 rounded-3xl px-2 short:h-44 short:flex-none" />
         </>
       )}
 
       <div className="grid gap-2">
-        {callMode && <ReactionBar />}
-        {you.isParticipant && (
+        {byVoice && <ReactionBar />}
+        {you.isParticipant && !you.isHost && (
           <motion.div layout className="flex items-center gap-2">
             <Button
               variant={you.ready ? 'success' : 'ghost'}
@@ -129,36 +151,16 @@ export default function DiscussionScreen() {
               onClick={actions.toggleReady}
               aria-pressed={you.ready}
             >
-              {you.ready ? '✓ Pronto para votar' : '✋ Pronto para votar'}
+              {t(you.ready ? 'discussion.readyDone' : 'discussion.ready')}
             </Button>
-            <Chip tone={readyCount > 0 ? 'good' : 'default'} className="h-11 px-3 text-sm" aria-live="polite">
-              {readyCount}/{total} prontos
+            <Chip tone={ready > 0 ? 'good' : 'default'} className="h-11 px-3 text-sm" aria-live="polite">
+              {t('discussion.readyCount', { n: ready, total: waitingFor.length })}
             </Chip>
           </motion.div>
         )}
-        {you.isHost && (
-          <Button variant="secondary" size="sm" block onClick={() => setConfirmVote(true)}>
-            🗳️ Abrir votação agora
-          </Button>
-        )}
-        {!callMode && (
-          <ChatInput disabled={!you.isParticipant} disabledText="👀 Só quem está na rodada pode falar no chat." />
-        )}
+        {!byVoice && <ChatInput disabled={!you.isParticipant} disabledText={t('discussion.chatSpectator')} />}
+        {you.isHost ? <HostDiscussionControls ready={ready} total={waitingFor.length} /> : byVoice && <WaitingForHost className="py-2" />}
       </div>
-
-      <Modal
-        open={confirmVote}
-        onClose={() => setConfirmVote(false)}
-        title="Abrir a votação?"
-        actions={(
-          <>
-            <Button size="md" onClick={openVoting} loading={opening}>🗳️ Abrir votação</Button>
-            <Button variant="ghost" size="md" onClick={() => setConfirmVote(false)}>Continuar conversando</Button>
-          </>
-        )}
-      >
-        Todo mundo vai para a votação agora, mesmo quem ainda não marcou “pronto”.
-      </Modal>
     </div>
   );
 }

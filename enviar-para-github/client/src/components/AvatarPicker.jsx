@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { playSound } from '../lib/sound.js';
 import { cx } from './ui.jsx';
 
 /** Seletor de avatar. `taken` = avatares já escolhidos por outros jogadores. */
 export function AvatarPicker({ avatars, value, onChange, taken = new Set(), compact = false, disabled = false }) {
+  const { t } = useI18n();
   const selectedRef = useRef(null);
   const stripRef = useRef(null);
 
@@ -20,7 +22,7 @@ export function AvatarPicker({ avatars, value, onChange, taken = new Set(), comp
     <div
       ref={stripRef}
       role="radiogroup"
-      aria-label="Escolha seu avatar"
+      aria-label={t('avatars.pick')}
       className={cx(
         compact
           ? 'no-scrollbar relative -mx-1 flex snap-x gap-2 overflow-x-auto px-1 py-1.5'
@@ -37,7 +39,7 @@ export function AvatarPicker({ avatars, value, onChange, taken = new Set(), comp
             type="button"
             role="radio"
             aria-checked={selected}
-            aria-label={`Avatar ${a}${unavailable ? ' (já escolhido)' : ''}`}
+            aria-label={t(unavailable ? 'avatars.taken' : 'avatars.option', { avatar: a })}
             disabled={disabled || unavailable}
             whileTap={{ scale: 0.88 }}
             onClick={() => {

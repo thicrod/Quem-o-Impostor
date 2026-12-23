@@ -1,12 +1,16 @@
 // Estado global do cliente. O cliente NÃO decide nada do jogo: ele só guarda
 // a última "visão" enviada pelo servidor e envia intenções (eventos).
+// O servidor manda códigos; as frases (no idioma deste aparelho) vêm de src/i18n.
 
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef,
 } from 'react';
-import { request, socket } from '../lib/socket.js';
+import { errorText } from '../i18n/index.js';
+import { currentT } from '../i18n/react.jsx';
+import { PROTOCOL, request, socket } from '../lib/socket.js';
 import { resolveClientId } from '../lib/identity.js';
-import { roomStore } from '../lib/storage.js';
+import { getPrefs, usePrefs } from '../lib/prefs.js';
+import { roomStore, session } from '../lib/storage.js';
 import { playSound } from '../lib/sound.js';
 
 const GameContext = createContext(null);
@@ -18,33 +22,10 @@ const RoomScopeContext = createContext(null);
 export function RoomScope({ room, children }) {
   return <RoomScopeContext.Provider value={room}>{children}</RoomScopeContext.Provider>;
 }
-export const useScopedRoomView = () => useContext(RoomScopeContext);
 
-const FATAL = {
-  ROOM_EXPIRED: {
-    icon: '⌛', title: 'Sessão expirada',
-    message: 'Essa sala ficou inativa por mais de 30 minutos e foi encerrada.',
-  },
-  ROOM_NOT_FOUND: {
-    icon: '🔍', title: 'Sala não encontrada',
-    message: 'Não encontramos essa sala. Ela pode ter sido encerrada.',
-  },
-  SESSION_GONE: {
-    icon: '🚪', title: 'Você saiu da sala',
-    message: 'Você não faz mais parte dessa sala. Entre de novo com o código.',
-  },
-  REPLACED: {
-    icon: '📱', title: 'Jogo aberto em outro lugar',
-    message: 'Sua sessão foi aberta em outra aba ou dispositivo.',
-  },
-  KICKED: {
-    icon: '🚫', title: 'Você foi removido',
-    message: 'O host removeu você desta sala. Você pode criar outra sala ou entrar em uma diferente.',
-  },
-  shutdown: {
-    icon: '🔧', title: 'Servidor reiniciado',
-    message: 'O servidor foi reiniciado e as salas foram encerradas. Crie uma nova sala.',
-  },
+// Telas de erro "fatais": o ícone fica aqui, título e texto em fatal.<código>.
+const FATAL_ICONS = {
+  ROOM_EXPIRED: '⌛', ROOM_NOT_FOUND: '🔍', SESSION_GONE: '🚪', REPLACED: '📱', KICKED: '🚫', shutdown: '🔧', OUTDATED_CLIENT: '🔄',
 };
 
 const initialState = {
@@ -53,7 +34,6 @@ const initialState = {
   everConnected: false,
   meta: null,
   room: null,
-  receivedAt: 0,
   chat: [],
   fatal: null,
   resuming: false,
@@ -75,7 +55,7 @@ function reducer(state, action) {
     case 'meta':
       return { ...state, meta: action.meta };
     case 'room':
-      return { ...state, room: action.room, receivedAt: performance.now(), resuming: false };
+      return { ...state, room: action.room, resuming: false };
     case 'left':
       return { ...state, room: null, chat: [], resuming: false };
     case 'resuming':
@@ -102,6 +82,7 @@ function reducer(state, action) {
 
 export function GameProvider({ children }) {
   const [state, dispatch] = useReducer(reducer, initialState);
+  const { lang } = usePrefs();
   const clientIdRef = useRef(null);
   const roomRef = useRef(null);
   useEffect(() => {
@@ -112,9 +93,9 @@ export function GameProvider({ children }) {
     dispatch({ type: 'toast', toast: { text, kind } });
   }, []);
 
-  const showFatal = useCallback((code, extra) => {
-    const base = FATAL[code] || { icon: '⚠️', title: 'Ops!', message: extra || 'Algo deu errado.' };
-    dispatch({ type: 'fatal', fatal: { code, ...base, ...(extra ? { message: extra } : {}) } });
+  const showFatal = useCallback((code) => {
+    const known = code in FATAL_ICONS;
+    dispatch({ type: 'fatal', fatal: { code: known ? code : 'UNKNOWN', icon: known ? FATAL_ICONS[code] : '⚠️' } });
   }, []);
 
   const resume = useCallback(async () => {
@@ -122,7 +103,7 @@ export function GameProvider({ children }) {
     const saved = clientId && roomStore.load(clientId);
     if (!saved?.code) return;
     dispatch({ type: 'resuming', value: true });
-    const res = await request('room:resume', { clientId, code: saved.code });
+    const res = await request('room:resume', { clientId, code: saved.code, lang: getPrefs().lang });
     if (res.ok) return;
     dispatch({ type: 'resuming', value: false });
     if (['ROOM_EXPIRED', 'ROOM_NOT_FOUND', 'SESSION_GONE', 'INVALID_CODE'].includes(res.code)) {
@@ -149,7 +130,20 @@ export function GameProvider({ children }) {
       connect_error: () => {
         dispatch({ type: 'connection', value: socket.active ? 'reconnecting' : 'offline' });
       },
-      'server:meta': (meta) => dispatch({ type: 'meta', meta }),
+      'server:meta': (meta) => {
+        if (meta.protocol === PROTOCOL) {
+          dispatch({ type: 'meta', meta });
+          return;
+        }
+        // Este app é uma versão antiga (guardada no aparelho): busca a nova sozinho, uma
+        // vez só; se ainda assim não vier, mostra a tela com o botão de recarregar.
+        const wanted = meta.protocol ?? 0;
+        const alreadyTried = session.get('impostor:reloadedFor') === wanted;
+        session.set('impostor:reloadedFor', wanted);
+        const remembered = session.get('impostor:reloadedFor') === wanted;
+        if (remembered && !alreadyTried) window.location.reload();
+        else showFatal('OUTDATED_CLIENT');
+      },
       'room:state': (room) => dispatch({ type: 'room', room }),
       'chat:history': (messages) => dispatch({ type: 'chatHistory', messages }),
       'chat:message': (message) => {
@@ -157,16 +151,14 @@ export function GameProvider({ children }) {
         if (message.playerId !== roomRef.current?.you?.id) playSound('message');
       },
       'chat:reset': () => dispatch({ type: 'chatReset' }),
-      notice: ({ kind, text }) => {
-        if (kind === 'reconnect' || kind === 'disconnect') {
-          dispatch({ type: 'toast', toast: { text, kind: kind === 'disconnect' ? 'warn' : 'info' } });
-          return;
-        }
-        dispatch({ type: 'toast', toast: { text, kind: kind === 'abort' || kind === 'error' ? 'error' : kind } });
+      notice: ({ kind, code, params }) => {
+        const tone = { reconnect: 'info', disconnect: 'warn', abort: 'error' }[kind] ?? kind;
+        const t = currentT();
+        dispatch({ type: 'toast', toast: { text: t(`notices.${code}`, params), kind: tone } });
       },
-      'room:closed': ({ reason, message }) => {
+      'room:closed': ({ reason }) => {
         if (clientIdRef.current) roomStore.clear(clientIdRef.current);
-        showFatal(reason === 'expired' ? 'ROOM_EXPIRED' : reason, message);
+        showFatal(reason === 'expired' ? 'ROOM_EXPIRED' : reason);
       },
       'session:replaced': () => showFatal('REPLACED'),
       'room:kicked': () => {
@@ -193,15 +185,22 @@ export function GameProvider({ children }) {
     };
   }, [resume, showFatal]);
 
+  // Trocou de idioma dentro de uma sala: avisa o servidor, que passa a mandar a palavra
+  // secreta no idioma novo (só para este jogador).
+  const inRoom = Boolean(state.room);
+  useEffect(() => {
+    if (inRoom && roomRef.current?.you?.lang !== lang) request('player:lang', { lang });
+  }, [lang, inRoom]);
+
   const actions = useMemo(() => {
     const withRoomSave = async (event, payload) => {
-      const res = await request(event, { ...payload, clientId: clientIdRef.current });
+      const res = await request(event, { ...payload, clientId: clientIdRef.current, lang: getPrefs().lang });
       if (res.ok && res.code) roomStore.save(clientIdRef.current, res.code);
       return res;
     };
     const simple = (event) => async (payload) => {
       const res = await request(event, payload);
-      if (!res.ok && res.code === 'NOT_IN_ROOM') toast(res.message, 'error');
+      if (!res.ok && res.code === 'NOT_IN_ROOM') toast(errorText(currentT(), res), 'error');
       return res;
     };
     return {
@@ -226,21 +225,37 @@ export function GameProvider({ children }) {
       },
       setAvatar: (avatar) => simple('player:avatar')({ avatar }),
       updateSettings: (patch) => simple('settings:update')(patch),
-      startGame: () => simple('game:start')(),
+      // o que cada jogador faz
       markSeen: () => simple('card:seen')(),
       submitClue: (text) => simple('clue:submit')({ text }),
+      markSpoken: () => simple('clue:spoken')(),
       sendChat: (text) => simple('chat:send')({ text }),
       toggleReady: () => simple('discussion:ready')(),
-      startVotingNow: () => simple('discussion:startVoting')(),
       castVote: (targetId) => simple('vote:cast')({ targetId }),
       skipVote: () => simple('vote:skip')(),
-      endRound: () => simple('game:end')(),
-      kickPlayer: (targetId) => simple('player:kick')({ targetId }),
-      makeHost: (targetId) => simple('host:transfer')({ targetId }),
       submitGuess: (text) => simple('guess:submit')({ text }),
+      // o ritmo do jogo (só o host; o servidor confere)
+      startGame: () => simple('game:start')(),
+      startClues: () => simple('reveal:startClues')(),
+      skipTurn: (playerId) => simple('clue:skipTurn')({ playerId }),
+      anotherLap: () => simple('clues:anotherLap')(),
+      startDiscussion: () => simple('clues:startDiscussion')(),
+      startVoting: () => simple('discussion:startVoting')(),
+      skipVoting: () => simple('voting:skip')(),
+      closeVoting: () => simple('voting:close')(),
+      continueAfterVotes: () => simple('voteReveal:continue')(),
+      nextRound: () => simple('round:next')(),
+      endGame: () => simple('round:endGame')(),
+      skipGuess: () => simple('guess:skip')(),
+      judgeGuess: (correct) => simple('guess:judge')({ correct }),
       playAgain: () => simple('game:playAgain')(),
       toLobby: () => simple('game:toLobby')(),
+      cancelGame: () => simple('game:end')(),
+      kickPlayer: (targetId) => simple('player:kick')({ targetId }),
+      makeHost: (targetId) => simple('host:transfer')({ targetId }),
       toast,
+      /** Mostra o motivo de uma ação recusada pelo servidor. */
+      toastError: (res) => toast(errorText(currentT(), res), 'error'),
       dismissToast: (id) => dispatch({ type: 'dismissToast', id }),
     };
   }, [resume, toast]);
@@ -251,7 +266,7 @@ export function GameProvider({ children }) {
 
 export function useGame() {
   const ctx = useContext(GameContext);
-  if (!ctx) throw new Error('useGame precisa estar dentro de <GameProvider>');
+  if (!ctx) throw new Error('useGame: falta <GameProvider>');
   return ctx;
 }
 

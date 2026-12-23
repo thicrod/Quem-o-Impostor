@@ -13,19 +13,18 @@ export function cleanCode(raw) {
 
 export const isValidCode = (code) => code.length === CODE_LENGTH && [...code].every((c) => CODE_ALPHABET.includes(c));
 
-export function formatClock(totalSeconds) {
-  const s = Math.max(0, Math.ceil(totalSeconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
-
 export function normalize(value) {
   return String(value ?? '')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '');
+}
+
+/** "Cruzeiro (time)" -> { word: 'Cruzeiro', note: '(time)' }. A nota só explica o sentido. */
+export function splitNote(text) {
+  const [, word, note] = /^(.*\S)\s*(\([^()]*\))\s*$/.exec(text ?? '') ?? [null, text ?? '', ''];
+  return { word, note };
 }
 
 export function roomLink(code) {
@@ -59,15 +58,11 @@ export async function copyText(text) {
 
 export const canShare = () => typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
-export async function shareRoom(code) {
+export async function shareRoom(code, t) {
   const url = roomLink(code);
   if (canShare()) {
     try {
-      await navigator.share({
-        title: 'Quem é o Impostor?',
-        text: `Bora jogar "Quem é o Impostor?"! Código da sala: ${code}`,
-        url,
-      });
+      await navigator.share({ title: t('app.name'), text: t('share.text', { code }), url });
       return 'shared';
     } catch (err) {
       if (err?.name === 'AbortError') return 'cancelled';
@@ -76,4 +71,5 @@ export async function shareRoom(code) {
   return (await copyText(url)) ? 'copied' : 'failed';
 }
 
-export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** Lista de nomes ("Ana, Pedro"). */
+export const joinNames = (players) => players.map((p) => p?.nickname).filter(Boolean).join(', ');

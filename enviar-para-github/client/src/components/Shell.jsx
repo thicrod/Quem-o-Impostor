@@ -3,11 +3,14 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { useGame, useRoom } from '../hooks/useGame.jsx';
+import { canPeek } from '../lib/card.js';
 import { isSoundEnabled, onSoundChange, playSound, setSoundEnabled } from '../lib/sound.js';
-import { Button, Chip, IconButton, Spinner, cx } from './ui.jsx';
+import { Avatar, Button, Chip, IconButton, Spinner, cx } from './ui.jsx';
 import { SettingsButton } from './SettingsSheet.jsx';
 import { ImpostorHint } from './ImpostorHint.jsx';
+import { BigWord } from './SecretWord.jsx';
 
 export function Logo({ size = 'md' }) {
   const s = size === 'lg' ? 92 : size === 'sm' ? 36 : 56;
@@ -34,10 +37,11 @@ export function Logo({ size = 'md' }) {
 }
 
 export function SoundToggle({ className }) {
+  const { t } = useI18n();
   const enabled = useSyncExternalStore(onSoundChange, isSoundEnabled);
   return (
     <IconButton
-      label={enabled ? 'Som ligado (toque para desligar)' : 'Som desligado (toque para ligar)'}
+      label={t(enabled ? 'sound.on' : 'sound.off')}
       active={enabled}
       className={className}
       onClick={() => {
@@ -46,7 +50,6 @@ export function SoundToggle({ className }) {
       }}
     >
       <span aria-hidden="true">{enabled ? '🔊' : '🔇'}</span>
-      <span className="ml-1 hidden text-xs font-extrabold sm:inline">{enabled ? 'ON' : 'OFF'}</span>
     </IconButton>
   );
 }
@@ -89,64 +92,98 @@ export function Modal({ open, onClose, title, children, actions, wide = false })
   );
 }
 
-/** Botão "minha carta": segura para espiar a palavra durante a rodada. */
+/** Botão "minha carta": para espiar a própria palavra depois de guardar a carta. */
 export function MyCardPeek() {
+  const { t } = useI18n();
   const room = useRoom();
   const [open, setOpen] = useState(false);
   const card = room?.you?.card;
-  if (!card || room.phase === 'result' || room.phase === 'reveal') return null;
+  if (!canPeek(room)) return null;
   const impostor = card.role === 'impostor';
   return (
     <>
-      <IconButton label="Ver minha carta" onClick={() => setOpen(true)}>
+      <IconButton label={t('topbar.myCard')} onClick={() => setOpen(true)}>
         <span aria-hidden="true">🃏</span>
       </IconButton>
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="Sua carta"
-        actions={<Button variant="ghost" size="md" onClick={() => setOpen(false)}>Esconder</Button>}
+        title={t('topbar.myCardTitle')}
+        actions={<Button variant="ghost" size="md" onClick={() => setOpen(false)}>{t('topbar.hide')}</Button>}
       >
         <div className={cx('mt-2 rounded-2xl border-2 p-4 text-center', impostor ? 'border-bad-400/60 bg-bad-500/10' : 'border-good-400/60 bg-good-500/10')}>
           <p className={cx('font-display text-xl', impostor ? 'text-bad-400' : 'text-good-400')}>
-            {impostor ? '🔴 IMPOSTOR' : '🟢 INOCENTE'}
+            {impostor ? '🔴' : '🟢'} {t(impostor ? 'common.impostor' : 'common.innocent')}
           </p>
-          {card.word && <p className="mt-1 font-display text-3xl break-words text-white">{card.word}</p>}
+          {card.word && <BigWord text={card.word} max={1.875} className="mt-1" />}
           {impostor && <ImpostorHint card={card} className="mt-2" />}
-          <p className="mt-2 text-xs font-bold text-ink-300">
-            {room.game.category.emoji} {room.game.category.label}
-          </p>
         </div>
       </Modal>
     </>
   );
 }
 
+/** O host escolhe quem assume o controle (útil se ele precisar sair ou largar o celular). */
+function PassHostModal({ open, onClose }) {
+  const { t } = useI18n();
+  const room = useRoom();
+  const { actions } = useGame();
+  const [busy, setBusy] = useState(null);
+  const others = room.players.filter((p) => p.connected && p.id !== room.you.id);
+  const pass = async (player) => {
+    setBusy(player.id);
+    const res = await actions.makeHost(player.id);
+    setBusy(null);
+    if (!res.ok) actions.toastError(res);
+    onClose();
+  };
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={t('topbar.passHostTitle')}
+      actions={<Button variant="ghost" size="md" onClick={onClose}>{t('common.cancel')}</Button>}
+    >
+      <p>{others.length ? t('topbar.passHostText') : t('topbar.passHostNobody')}</p>
+      <ul className="mt-3 grid gap-2">
+        {others.map((p) => (
+          <li key={p.id}>
+            <Button variant="ghost" size="md" block className="justify-start normal-case" loading={busy === p.id} disabled={Boolean(busy)} onClick={() => pass(p)}>
+              <Avatar player={p} size="sm" /> <span className="truncate">{p.nickname}</span>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
 export function TopBar() {
+  const { t } = useI18n();
   const room = useRoom();
   const { actions } = useGame();
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [passingHost, setPassingHost] = useState(false);
   if (!room) return null;
-  const category = room.game?.category;
-  const midRound = Boolean(room.game) && room.phase !== 'result' && room.phase !== 'lobby';
-  const hostMidRound = midRound && room.you.isHost;
+  const midGame = Boolean(room.game) && room.phase !== 'result';
+  const hostMidGame = midGame && room.you.isHost;
   return (
-    <header className="safe-top sticky top-0 z-30 -mx-4 mb-2 bg-gradient-to-b from-ink-950/95 via-ink-950/80 to-transparent px-4 pb-3">
+    <header className="safe-top sticky top-0 z-30 -mx-4 mb-2 px-4 pb-3">
+      {/* Sombra atrás da barra. Em telas largas as pontas somem aos poucos, para não virar uma caixa escura. */}
+      <div
+        className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-b from-ink-950/95 via-ink-950/80 to-transparent sm:[mask-image:linear-gradient(90deg,transparent,#000_12%,#000_88%,transparent)]"
+        aria-hidden="true"
+      />
       <div className="flex items-center gap-2">
-        <Chip tone="default" className="font-mono text-[13px] normal-case tracking-[0.18em]" title="Código da sala">
+        <Chip tone="default" className="font-mono text-[13px] normal-case tracking-[0.18em]" title={t('topbar.codeTitle')}>
           <span aria-hidden="true">#</span>
-          <span className="sr-only">Sala </span>
+          <span className="sr-only">{t('topbar.room')} </span>
           {room.code}
         </Chip>
-        {category && room.phase !== 'lobby' && (
-          <Chip tone={room.game.categoryHidden ? 'sun' : 'grape'} className="min-w-0 truncate normal-case" title="Categoria da rodada">
-            <span aria-hidden="true">{category.emoji}</span> {category.label}
-          </Chip>
-        )}
         <div className="ml-auto flex items-center gap-2">
           <MyCardPeek />
           <SettingsButton />
-          <IconButton label="Sair da sala" onClick={() => setConfirmLeave(true)}>
+          <IconButton label={t('topbar.leave')} onClick={() => setConfirmLeave(true)}>
             <span aria-hidden="true">🚪</span>
           </IconButton>
         </div>
@@ -154,35 +191,37 @@ export function TopBar() {
       <Modal
         open={confirmLeave}
         onClose={() => setConfirmLeave(false)}
-        title={hostMidRound ? 'Encerrar ou sair?' : 'Sair da sala?'}
+        title={t(hostMidGame ? 'topbar.hostTitle' : 'topbar.leaveTitle')}
         actions={(
           <>
-            {hostMidRound && (
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={async () => {
-                  setConfirmLeave(false);
-                  const res = await actions.endRound();
-                  if (!res.ok) actions.toast(res.message, 'error');
-                }}
-              >
-                ⏹️ Encerrar rodada
-              </Button>
+            {hostMidGame && (
+              <>
+                <Button variant="gold" size="md" onClick={() => { setConfirmLeave(false); setPassingHost(true); }}>
+                  👑 {t('topbar.passHost')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={async () => {
+                    setConfirmLeave(false);
+                    const res = await actions.cancelGame();
+                    if (!res.ok) actions.toastError(res);
+                  }}
+                >
+                  ⏹️ {t('topbar.cancelGame')}
+                </Button>
+              </>
             )}
             <Button variant="danger" size="md" onClick={() => { setConfirmLeave(false); actions.leaveRoom(); }}>
-              Sair da sala
+              {t('topbar.leave')}
             </Button>
-            <Button variant="ghost" size="md" onClick={() => setConfirmLeave(false)}>Continuar jogando</Button>
+            <Button variant="ghost" size="md" onClick={() => setConfirmLeave(false)}>{t('topbar.stay')}</Button>
           </>
         )}
       >
-        {hostMidRound
-          ? 'Encerrar rodada: todos voltam ao lobby, sem pontos. Sair da sala: você perde seu lugar e seus pontos.'
-          : midRound
-            ? 'A rodada está em andamento. Se você sair, perde seu lugar e seus pontos nesta sala.'
-            : 'Você perde seu lugar e seus pontos nesta sala.'}
+        {t(hostMidGame ? 'topbar.leaveTextHost' : midGame ? 'topbar.leaveTextGame' : 'topbar.leaveText')}
       </Modal>
+      <PassHostModal open={passingHost} onClose={() => setPassingHost(false)} />
     </header>
   );
 }
@@ -201,8 +240,8 @@ export function Toasts() {
   return (
     <div className="pointer-events-none fixed inset-x-0 top-[max(64px,calc(env(safe-area-inset-top)+56px))] z-40 flex flex-col items-center gap-2 px-4" aria-live="polite">
       <AnimatePresence initial={false}>
-        {state.toasts.map((t) => (
-          <ToastItem key={t.id} toast={t} dismiss={actions.dismissToast} />
+        {state.toasts.map((toast) => (
+          <ToastItem key={toast.id} toast={toast} dismiss={actions.dismissToast} />
         ))}
       </AnimatePresence>
     </div>
@@ -231,6 +270,7 @@ function ToastItem({ toast, dismiss }) {
 }
 
 export function ConnectionOverlay() {
+  const { t } = useI18n();
   const { state, actions } = useGame();
   const show = Boolean(state.room) && state.connection !== 'online';
   return (
@@ -242,17 +282,15 @@ export function ConnectionOverlay() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           role="alertdialog"
-          aria-label="Reconectando"
+          aria-label={t('connection.reconnecting')}
         >
           <div className="glass-strong w-full max-w-xs rounded-3xl p-6 text-center">
             <Spinner className="size-10 text-sky-400" />
-            <p className="mt-4 font-display text-2xl text-white">Reconectando…</p>
-            <p className="mt-1 text-sm text-ink-200">
-              Sua vaga está guardada. Assim que a conexão voltar, você continua de onde parou.
-            </p>
+            <p className="mt-4 font-display text-2xl text-white">{t('connection.reconnecting')}</p>
+            <p className="mt-1 text-sm text-ink-200">{t('connection.reconnectingText')}</p>
             {state.connection === 'offline' && (
               <Button className="mt-4" size="md" variant="secondary" block onClick={actions.reconnectNow}>
-                Tentar agora
+                {t('connection.retryNow')}
               </Button>
             )}
           </div>
@@ -272,9 +310,10 @@ export function LiveAnnouncer({ message }) {
 }
 
 export function SpectatorBanner() {
+  const { t } = useI18n();
   return (
     <div className="mb-3 rounded-2xl border border-sky-400/40 bg-sky-400/10 px-4 py-2.5 text-center text-sm font-bold text-sky-400" role="status">
-      👀 Você está assistindo esta rodada — entra na próxima!
+      {t('players.spectator')}
     </div>
   );
 }

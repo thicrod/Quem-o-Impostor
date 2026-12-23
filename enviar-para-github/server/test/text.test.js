@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  compact, editDistance, isCorrectGuess, isVariationOf, sanitizeText, stem, validateClue, validateNickname,
+  compact, editDistance, isCorrectGuess, isVariationOf, mainWord, sanitizeText, stem, validateClue, validateNickname,
+  wordShape,
 } from '../src/text.js';
 
 test('pistas bloqueiam a palavra secreta e variações óbvias', () => {
@@ -14,7 +15,7 @@ test('pistas bloqueiam a palavra secreta e variações óbvias', () => {
 test('pistas legítimas continuam funcionando', () => {
   for (const clue of ['forno', 'queijo', 'Itália', 'massa', 'redonda', 'delivery']) {
     const r = validateClue(clue, { protectedWords: ['Pizza'] });
-    assert.equal(r.ok, true, `"${clue}" deveria ser aceita (${r.message})`);
+    assert.equal(r.ok, true, `"${clue}" deveria ser aceita (${r.code})`);
   }
   // Palavras parecidas só no começo não são bloqueadas por engano
   assert.equal(validateClue('bolacha', { protectedWords: ['Bola'] }).ok, true);
@@ -40,6 +41,19 @@ test('singular/plural, diminutivo e palavras compostas', () => {
   assert.ok(!isVariationOf('do', 'Copa do Mundo'));
 });
 
+test('pedaços curtos da palavra também entregam ("TV", "pé", "vu")', () => {
+  const blocked = [['vu', 'Déjà vu'], ['pe', 'Pé de moleque'], ['Pé', 'Pé de moleque'], ['tv', 'Smart TV'], ['ar', 'Ar-condicionado'], ['10', 'Camisa 10']];
+  for (const [clue, word] of blocked) assert.equal(isVariationOf(clue, word), true, `${clue} em ${word}`);
+  assert.equal(isVariationOf('TV', 'TV tower', { lang: 'en' }), true);
+  assert.equal(isVariationOf('go', 'Just Go with It', { lang: 'en' }), true);
+  // "de", "da", "of"… não dizem nada: continuam liberados
+  for (const [clue, word] of [['de', 'Pão de queijo'], ['da', 'Diabo-da-tasmânia'], ['no', 'Uma Noite no Museu']]) assert.equal(isVariationOf(clue, word), false, clue);
+  assert.equal(isVariationOf('of', 'Hearts of palm', { lang: 'en' }), false);
+  // e uma pista parecida, mas diferente, também
+  assert.equal(isVariationOf('par', 'Ar-condicionado'), false);
+  assert.equal(isVariationOf('pó', 'Pé de moleque'), false);
+});
+
 test('formato da pista: uma palavra, sem símbolos, tamanho', () => {
   assert.equal(validateClue('duas palavras').code, 'CLUE_ONE_WORD');
   assert.equal(validateClue('').code, 'CLUE_EMPTY');
@@ -60,6 +74,17 @@ test('palpite final tolera acento, caixa, plural e erro de digitação', () => {
   assert.ok(!isCorrectGuess('lasanha', 'Pizza'));
   assert.ok(!isCorrectGuess('', 'Pizza'));
   assert.ok(!isCorrectGuess('gata', 'Pato'));
+});
+
+test('palpite final: outra palavra do jogo não conta como erro de digitação', () => {
+  const known = new Set(['cabra', 'cobra', 'queixo', 'queijo', 'cookies']);
+  const isOtherWord = (c) => known.has(c);
+  assert.ok(isCorrectGuess('cabra', 'Cobra'), 'sem a lista: comportamento antigo (1 letra de diferença)');
+  assert.ok(!isCorrectGuess('Cabra', 'Cobra', { isOtherWord }), 'cabra é outro animal do jogo');
+  assert.ok(!isCorrectGuess('queixo', 'Queijo', { isOtherWord }));
+  assert.ok(isCorrectGuess('cobar', 'Cobra', { isOtherWord }), 'erro de digitação continua valendo');
+  assert.ok(isCorrectGuess('COBRAS', 'Cobra', { isOtherWord }), 'plural continua valendo');
+  assert.ok(isCorrectGuess('cookies', 'Cookie', { isOtherWord }), 'plural vale mesmo sendo outra palavra do jogo');
 });
 
 test('apelidos', () => {
@@ -83,4 +108,28 @@ test('helpers de normalização', () => {
   assert.equal(stem('leoes'), 'leao');
   assert.equal(editDistance('pizza', 'piza'), 1);
   assert.equal(editDistance('leao', 'leoa'), 1);
+});
+
+test('nota entre parênteses explica o sentido, mas não faz parte da palavra', () => {
+  assert.equal(mainWord('Cruzeiro (time)'), 'Cruzeiro');
+  assert.equal(mainWord('Pão de queijo'), 'Pão de queijo');
+  assert.equal(mainWord('(só nota)'), '(só nota)', 'nunca sobra uma palavra vazia');
+
+  // palpite: basta a palavra; a nota sozinha não vale
+  assert.ok(isCorrectGuess('cruzeiro', 'Cruzeiro (time)'));
+  assert.ok(isCorrectGuess('Queen', 'Queen (band)', { lang: 'en' }));
+  assert.ok(isCorrectGuess('queen (band)', 'Queen (band)', { lang: 'en' }));
+  assert.ok(!isCorrectGuess('band', 'Queen (band)', { lang: 'en' }));
+
+  // pista: a palavra é bloqueada; o sentido dela é uma pista normal
+  assert.ok(isVariationOf('cruzeiros', 'Cruzeiro (time)'));
+  assert.ok(!isVariationOf('time', 'Cruzeiro (time)'));
+  assert.ok(isVariationOf('queens', 'Queen (band)', { lang: 'en' }));
+  assert.ok(!isVariationOf('band', 'Queen (band)', { lang: 'en' }));
+});
+
+test('ajuda "nº de letras": conta as letras de cada palavra, sem a nota', () => {
+  assert.deepEqual(wordShape('Pão de queijo'), [3, 2, 6]);
+  assert.deepEqual(wordShape('Guarda-chuva'), [6, 5]);
+  assert.deepEqual(wordShape('Cruzeiro (time)'), [8]);
 });

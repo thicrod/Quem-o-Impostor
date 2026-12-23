@@ -14,14 +14,21 @@ export const ENV = {
   // em produção e qualquer origem em desenvolvimento.
   CLIENT_ORIGIN: process.env.CLIENT_ORIGIN || '',
   TRUST_PROXY: process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true',
-  // Multiplica TODAS as durações do jogo. Usado pelos testes (ex.: 0.02) para
-  // rodar partidas inteiras em poucos segundos. Em produção fica 1.
-  TIMER_SCALE: num(process.env.TIMER_SCALE, 1),
+  // O jogo não tem cronômetro: quem avança cada fase é o host. A única espera do
+  // servidor é esta: host desconectado por mais que isso => o cargo passa adiante
+  // (sem isso a partida ficaria presa). 20 s dão tempo de trocar de app no celular
+  // (ex.: abrir o Discord) e voltar sem perder o cargo. Os testes usam menos.
+  HOST_GRACE_MS: num(process.env.HOST_GRACE_MS, 20_000),
   ROOM_TTL_MS: num(process.env.ROOM_TTL_MINUTES, 30) * 60_000,
   LOG_LEVEL: process.env.LOG_LEVEL || 'info',
 };
 
 export const isProd = ENV.NODE_ENV === 'production';
+
+// Versão do "idioma" entre cliente e servidor. Suba quando uma mudança quebrar o
+// cliente antigo: quem ainda estiver com ele guardado (app instalado, aba aberta)
+// recebe um aviso para recarregar em vez de um jogo quebrado.
+export const PROTOCOL_VERSION = 4;
 
 export const LIMITS = {
   MIN_PLAYERS: 3,
@@ -42,33 +49,20 @@ export const LIMITS = {
   MAX_PAYLOAD_BYTES: 4 * 1024,
 };
 
-// Durações fixas (ms), antes do TIMER_SCALE.
-export const DURATIONS = {
-  REVEAL: 40_000, // tempo máximo para todos verem a carta
-  VOTE_REVEAL: 7_500, // 3..2..1 + exibição dos votos
-  TIE: 4_500,
-  LAST_CHANCE: 20_000,
-  DISCONNECTED_TURN_GRACE: 6_000, // vez de um jogador desconectado
-  HOST_GRACE: 8_000, // host desconectado por mais que isso => passa o cargo
-  ROUND_BANNER: 2_200, // banner "Rodada 2/3" antes das pistas
-};
-
-export const scaled = (ms) => Math.max(20, Math.round(ms * ENV.TIMER_SCALE));
-
 // Configurações que o host pode alterar (valores permitidos).
 // `categories` é validada à parte (lista de chaves do words.json).
 export const SETTINGS_OPTIONS = {
   impostorCount: [1, 2],
   impostorMode: ['noWord', 'similar'],
-  // Ajuda do impostor: hard = nem a categoria ele vê; normal = vê a categoria;
-  // easy = vê a categoria + quantas letras tem a palavra.
-  impostorHint: ['hard', 'normal', 'easy'],
-  clueSeconds: [20, 30, 45, 60],
-  clueRounds: [1, 2], // voltas de pistas antes de cada discussão
-  // Discussão: "call" = o grupo conversa por voz (chat de texto desligado); "chat" = chat no app.
-  discussionMode: ['call', 'chat'],
-  discussionSeconds: [45, 60, 90, 120, 180, 0], // 0 = sem limite de tempo
-  votingSeconds: [30, 45, 60],
+  // Ajuda do impostor (modo sem palavra): none = nada; letters = quantas letras a
+  // palavra tem. O tema NUNCA é revelado (ver settingsFor em room.js).
+  impostorHint: ['none', 'letters'],
+  // Como o grupo joga: "text" = pistas digitadas no app; "call" = "Estamos em
+  // chamada": pistas faladas (botão "Já falei") e conversa por voz.
+  playMode: ['text', 'call'],
+  clueRounds: [1, 2], // voltas de pistas sugeridas antes de cada discussão
+  // Só no modo texto: "chat" = chat no app; "call" = conversa por voz (chat desligado).
+  discussionMode: ['chat', 'call'],
   anonymousVotes: [false, true],
   targetScore: [0, 10, 15, 20], // 0 = sem limite; senão quem chegar primeiro vence a partida
 };
@@ -77,12 +71,10 @@ export const DEFAULT_SETTINGS = {
   categories: ['geral'],
   impostorCount: 1,
   impostorMode: 'noWord',
-  impostorHint: 'normal',
-  clueSeconds: 30,
+  impostorHint: 'none',
+  playMode: 'text',
   clueRounds: 1,
-  discussionMode: 'call',
-  discussionSeconds: 90,
-  votingSeconds: 45,
+  discussionMode: 'chat',
   anonymousVotes: false,
   targetScore: 0,
 };
@@ -94,6 +86,11 @@ export const SKIP_VOTE = 'skip';
 
 // Reações rápidas (emojis que flutuam na tela de todo mundo).
 export const REACTIONS = ['😂', '🤔', '🤨', '😱', '🤡', '👏'];
+
+// Memória de palavras já vistas: cada celular manda até SEEN_PER_PLAYER códigos
+// (5 caracteres cada); a sala junta os de todo mundo até SEEN_PER_ROOM.
+export const SEEN_PER_PLAYER = 600;
+export const SEEN_PER_ROOM = 5000;
 
 export const RANDOM_CATEGORY = 'aleatoria';
 

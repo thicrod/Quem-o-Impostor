@@ -1,6 +1,6 @@
 {
   "name": "quem-e-o-impostor",
-  "version": "3.0.0",
+  "version": "4.0.1",
   "private": true,
   "description": "Quem é o Impostor? — jogo web multiplayer de dedução social (React + Socket.IO)",
   "workspaces": [
@@ -14,7 +14,7 @@
     "dev": "concurrently -k -n server,client -c magenta,cyan \"npm:dev -w server\" \"npm:dev -w client\"",
     "build": "npm run build -w client",
     "start": "npm start -w server",
-    "test": "npm test -w server",
+    "test": "npm test -w client && npm test -w server",
     "simulate": "node scripts/simulate.mjs",
     "visual": "npm run build && node scripts/visual-check.mjs",
     "lint": "npm run lint -w client",

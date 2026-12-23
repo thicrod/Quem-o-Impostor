@@ -2,29 +2,39 @@
 
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { Avatar, Chip, cx } from './ui.jsx';
 
+const VERDICTS = {
+  tie: { tone: 'sun', labelKey: 'recap.tie' },
+  skipped: { tone: 'sky', labelKey: 'recap.skipped' },
+  noVotes: { tone: 'default', labelKey: 'recap.noVotes' },
+  hostSkipped: { tone: 'default', labelKey: 'recap.hostSkipped' },
+};
+
 function Verdict({ rec, playerInfo }) {
+  const { t } = useI18n();
   if (rec.eliminatedId) {
-    const p = playerInfo(rec.eliminatedId);
-    return <Chip tone="bad" className="normal-case">❌ {p?.nickname ?? 'Alguém'} saiu</Chip>;
+    const name = playerInfo(rec.eliminatedId)?.nickname ?? t('common.someone');
+    return <Chip tone="bad" className="normal-case">{t('recap.out', { name })}</Chip>;
   }
-  if (rec.verdict === 'skipped') return <Chip tone="sky" className="normal-case">⏭️ Pularam</Chip>;
-  if (rec.verdict === 'noVotes') return <Chip tone="default" className="normal-case">🤐 Ninguém votou</Chip>;
-  return <Chip tone="sun" className="normal-case">⚡ Empate</Chip>;
+  const { tone, labelKey } = VERDICTS[rec.verdict] ?? VERDICTS.tie;
+  return <Chip tone={tone} className="normal-case">{t(labelKey)}</Chip>;
 }
 
 function Who({ id, playerInfo, meId }) {
+  const { t } = useI18n();
   const p = playerInfo(id);
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <Avatar player={p} size="xs" />
-      <span className="truncate font-bold text-white">{id === meId ? 'Você' : p?.nickname}</span>
+      <span className="truncate font-bold text-white">{id === meId ? t('common.you') : p?.nickname}</span>
     </span>
   );
 }
 
 function Round({ rec, playerInfo, meId, anonymous }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const counts = Object.entries(rec.tallies).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   const lines = [
@@ -34,7 +44,7 @@ function Round({ rec, playerInfo, meId, anonymous }) {
   return (
     <li className="rounded-2xl bg-white/5 px-3 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-extrabold tracking-widest text-ink-300 uppercase">Rodada {rec.round}</span>
+        <span className="text-xs font-extrabold tracking-widest text-ink-300 uppercase">{t('common.round', { n: rec.round })}</span>
         <Verdict rec={rec} playerInfo={playerInfo} />
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -54,7 +64,7 @@ function Round({ rec, playerInfo, meId, anonymous }) {
             ⏭️ {rec.skipCount}
           </span>
         )}
-        {counts.length === 0 && !rec.skipCount && <span className="text-sm text-ink-300">Sem votos</span>}
+        {rec.verdict === 'noVotes' && <span className="text-sm text-ink-300">{t('recap.none')}</span>}
       </div>
       {!anonymous && lines.length > 0 && (
         <>
@@ -64,7 +74,7 @@ function Round({ rec, playerInfo, meId, anonymous }) {
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
-            {open ? 'Esconder votos ▴' : 'Quem votou em quem ▾'}
+            {t(open ? 'recap.hide' : 'recap.show')}
           </button>
           <AnimatePresence initial={false}>
             {open && (
@@ -81,7 +91,7 @@ function Round({ rec, playerInfo, meId, anonymous }) {
                     {l.targetId ? (
                       <Who id={l.targetId} playerInfo={playerInfo} meId={meId} />
                     ) : (
-                      <span className="font-bold text-sky-400">⏭️ pulou</span>
+                      <span className="font-bold text-sky-400">{t('recap.skip')}</span>
                     )}
                   </li>
                 ))}
@@ -95,16 +105,17 @@ function Round({ rec, playerInfo, meId, anonymous }) {
 }
 
 export function VoteRecap({ game, playerInfo, meId }) {
+  const { t } = useI18n();
   if (!game.voteHistory?.length) return null;
   return (
-    <section aria-label="Resumo das votações">
-      <h2 className="mb-3 font-display text-lg tracking-wide text-ink-200 uppercase">🗳️ Como foram as votações</h2>
+    <section aria-label={t('recap.title')}>
+      <h2 className="mb-3 font-display text-lg tracking-wide text-ink-200 uppercase">{t('recap.title')}</h2>
       <ol className="grid gap-2">
         {game.voteHistory.map((rec) => (
           <Round key={rec.round} rec={rec} playerInfo={playerInfo} meId={meId} anonymous={game.anonymousVotes} />
         ))}
       </ol>
-      {game.anonymousVotes && <p className="mt-2 text-xs font-bold text-ink-300">🕶️ Votação secreta: só a contagem.</p>}
+      {game.anonymousVotes && <p className="mt-2 text-xs font-bold text-ink-300">{t('recap.secret')}</p>}
     </section>
   );
 }

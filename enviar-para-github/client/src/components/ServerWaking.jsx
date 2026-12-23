@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { Spinner, cx } from './ui.jsx';
 
 /** Segundos desde que `active` ficou verdadeiro (0 enquanto falso). */
@@ -23,6 +24,7 @@ export function useSecondsWhile(active) {
 const WAKE_SECONDS = 60;
 
 export function ServerWaking({ seconds, className, onRetry, offline = false }) {
+  const { t } = useI18n();
   const progress = Math.min(0.95, seconds / WAKE_SECONDS);
   return (
     <div
@@ -39,15 +41,15 @@ export function ServerWaking({ seconds, className, onRetry, offline = false }) {
           🛌
         </motion.span>
         <div className="min-w-0 flex-1">
-          <p className="font-extrabold text-sky-400">Acordando o servidor… {seconds}s</p>
+          <p className="font-extrabold text-sky-400">{t('connection.wakingTitle', { seconds })}</p>
           <p className="text-[13px] leading-snug text-ink-200">
-            Quando ninguém joga por um tempo, ele tira um cochilo. Leva até 1 minuto — o jogo conecta sozinho.
+            {t('connection.wakingText')}
           </p>
         </div>
         {offline ? (
           onRetry && (
             <button type="button" className="min-h-11 shrink-0 px-2 text-sm font-extrabold text-sky-400 underline" onClick={onRetry}>
-              Tentar
+              {t('common.retry')}
             </button>
           )
         ) : (

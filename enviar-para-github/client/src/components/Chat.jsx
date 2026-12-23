@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { errorText } from '../i18n/index.js';
+import { useI18n } from '../i18n/react.jsx';
 import { useGame, useRoom } from '../hooks/useGame.jsx';
 import { playSound } from '../lib/sound.js';
 import { Avatar, cx } from './ui.jsx';
@@ -7,6 +9,7 @@ import { Avatar, cx } from './ui.jsx';
 const NEAR_BOTTOM_PX = 80;
 
 export function ChatMessages({ className }) {
+  const { t } = useI18n();
   const { state } = useGame();
   const room = useRoom();
   const listRef = useRef(null);
@@ -50,13 +53,13 @@ export function ChatMessages({ className }) {
         ref={listRef}
         onScroll={onScroll}
         className="h-full space-y-2.5 overflow-y-auto overscroll-contain px-1 py-2"
-        aria-label="Mensagens do chat"
+        aria-label={t('chat.messages')}
         aria-live="polite"
         aria-relevant="additions"
       >
         {state.chat.length === 0 && (
           <li className="px-4 py-8 text-center text-sm font-bold text-ink-300">
-            💬 Ninguém falou nada ainda. Quem achou alguma pista estranha?
+            {t('chat.empty')}
           </li>
         )}
         {state.chat.map((m) => {
@@ -73,11 +76,11 @@ export function ChatMessages({ className }) {
               <Avatar player={p} size="sm" />
               <div className={cx('max-w-[78%] min-w-0', mine && 'text-right')}>
                 <p className="px-1 text-[11px] font-extrabold text-ink-300" style={{ color: p?.color }}>
-                  {mine ? 'Você' : p?.nickname}
+                  {mine ? t('common.you') : p?.nickname}
                 </p>
                 <p
                   className={cx(
-                    'inline-block rounded-2xl px-3.5 py-2 text-left text-[15px] leading-snug break-words whitespace-pre-wrap',
+                    'inline-block rounded-2xl px-3.5 py-2 text-left text-[15px] leading-snug wrap-anywhere whitespace-pre-wrap',
                     mine ? 'rounded-br-md bg-hot-500 text-white' : 'rounded-bl-md bg-white/10 text-ink-100',
                   )}
                 >
@@ -101,7 +104,7 @@ export function ChatMessages({ className }) {
             }}
             className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-sky-400 px-4 py-2 text-sm font-extrabold text-ink-950 shadow-glow-sky"
           >
-            ⬇ {unread} {unread === 1 ? 'nova mensagem' : 'novas mensagens'}
+            {t('chat.unread', { count: unread })}
           </motion.button>
         )}
       </AnimatePresence>
@@ -110,6 +113,7 @@ export function ChatMessages({ className }) {
 }
 
 export function ChatInput({ disabled, disabledText }) {
+  const { t } = useI18n();
   const { state, actions } = useGame();
   const [text, setText] = useState('');
   const [error, setError] = useState(null);
@@ -127,7 +131,7 @@ export function ChatInput({ disabled, disabledText }) {
       setText('');
       setError(null);
     } else {
-      setError(res.message);
+      setError(errorText(t, res));
       playSound('error');
     }
   };
@@ -140,11 +144,11 @@ export function ChatInput({ disabled, disabledText }) {
   return (
     <form onSubmit={send} className="grid gap-1" noValidate>
       <div className="flex items-center gap-2">
-        <label htmlFor="chat-input" className="sr-only">Mensagem</label>
+        <label htmlFor="chat-input" className="sr-only">{t('chat.label')}</label>
         <input
           id="chat-input"
           className="field min-h-13 flex-1 text-base font-semibold"
-          placeholder="Escreva uma mensagem…"
+          placeholder={t('chat.placeholder')}
           value={text}
           maxLength={max}
           autoComplete="off"
@@ -158,7 +162,7 @@ export function ChatInput({ disabled, disabledText }) {
         <button
           type="submit"
           disabled={!text.trim() || sending}
-          aria-label="Enviar mensagem"
+          aria-label={t('chat.send')}
           className="grid size-13 shrink-0 place-items-center rounded-2xl bg-gradient-to-b from-hot-400 to-hot-600 text-xl text-white shadow-glow-hot transition-opacity disabled:opacity-40"
         >
           ➤
@@ -166,7 +170,7 @@ export function ChatInput({ disabled, disabledText }) {
       </div>
       {(error || remaining <= 40) && (
         <p className={cx('px-1 text-xs font-bold', error ? 'text-bad-400' : 'text-ink-300')} role={error ? 'alert' : undefined}>
-          {error ? `⚠️ ${error}` : `${remaining} caracteres restantes`}
+          {error ? `⚠️ ${error}` : t('chat.left', { count: remaining })}
         </p>
       )}
     </form>

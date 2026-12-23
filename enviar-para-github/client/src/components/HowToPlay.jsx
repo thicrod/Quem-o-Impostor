@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { cx } from './ui.jsx';
 
 const STEPS = [
-  ['🃏', 'Veja sua carta', 'Todos recebem a palavra secreta — menos o impostor, que precisa blefar.'],
-  ['💬', 'Dê uma pista', 'Na sua vez, mande UMA palavra relacionada. Nem óbvia demais, nem vaga demais!'],
-  ['🕵️', 'Converse', 'Falem na chamada (ou no chat do app) e descubram quem parece não saber a palavra.'],
-  ['🗳️', 'Vote ou pule', 'Eliminem o suspeito ou pulem: se ninguém sair, rola outra rodada. Se o impostor for pego, ainda pode roubar a vitória adivinhando a palavra.'],
+  { icon: '🃏', titleKey: 'howTo.cardTitle', textKey: 'howTo.cardText' },
+  { icon: '💬', titleKey: 'howTo.clueTitle', textKey: 'howTo.clueText' },
+  { icon: '🕵️', titleKey: 'howTo.talkTitle', textKey: 'howTo.talkText' },
+  { icon: '🗳️', titleKey: 'howTo.voteTitle', textKey: 'howTo.voteText' },
 ];
 
 export function HowToPlay({ className, defaultOpen = false }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className={cx('glass rounded-3xl', className)}>
@@ -19,7 +21,7 @@ export function HowToPlay({ className, defaultOpen = false }) {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span>❓ Como jogar</span>
+        <span>{t('howTo.title')}</span>
         <motion.span animate={{ rotate: open ? 180 : 0 }} aria-hidden="true">⌄</motion.span>
       </button>
       <AnimatePresence initial={false}>
@@ -30,18 +32,16 @@ export function HowToPlay({ className, defaultOpen = false }) {
             exit={{ height: 0, opacity: 0 }}
             className="overflow-hidden px-5"
           >
-            {STEPS.map(([icon, title, text], i) => (
-              <li key={title} className="flex gap-3 pb-4">
+            {STEPS.map(({ icon, titleKey, textKey }, i) => (
+              <li key={titleKey} className="flex gap-3 pb-4">
                 <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-white/8 text-xl" aria-hidden="true">{icon}</span>
                 <div>
-                  <p className="font-extrabold text-white">{i + 1}. {title}</p>
-                  <p className="text-sm text-ink-200">{text}</p>
+                  <p className="font-extrabold text-white">{i + 1}. {t(titleKey)}</p>
+                  <p className="text-sm text-ink-200">{t(textKey)}</p>
                 </div>
               </li>
             ))}
-            <li className="pb-4 text-sm text-ink-300">
-              Pontos: grupo acerta o impostor = +2 para cada inocente · impostor escapa = +3 · impostor eliminado que adivinha a palavra = +2.
-            </li>
+            <li className="pb-4 text-sm text-ink-300">{t('howTo.points')}</li>
           </motion.ol>
         )}
       </AnimatePresence>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, animate, motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 import { Avatar, Chip, cx } from './ui.jsx';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
@@ -22,31 +23,33 @@ export function rankPlayers(players) {
   return [...players].sort((a, b) => b.score - a.score || b.stats.wins - a.stats.wins || a.nickname.localeCompare(b.nickname));
 }
 
-const STAT_LABELS = [
-  ['score', 'Pontos', '⭐'],
-  ['wins', 'Vitórias', '🏆'],
-  ['rounds', 'Rodadas', '🎲'],
-  ['timesImpostor', 'Vezes como impostor', '🎭'],
-  ['impostorsFound', 'Impostores descobertos', '🕵️'],
-  ['escapes', 'Fugas como impostor', '💨'],
-  ['steals', 'Vitórias roubadas', '🦹'],
-  ['framed', 'Eliminado sendo inocente', '🐑'],
-  ['matchesWon', 'Partidas vencidas', '👑'],
+const STATS = [
+  { key: 'score', labelKey: 'scores.statScore' },
+  { key: 'wins', labelKey: 'scores.statWins' },
+  { key: 'rounds', labelKey: 'scores.statRounds' },
+  { key: 'timesImpostor', labelKey: 'scores.statTimesImpostor' },
+  { key: 'impostorsFound', labelKey: 'scores.statImpostorsFound' },
+  { key: 'escapes', labelKey: 'scores.statEscapes' },
+  { key: 'steals', labelKey: 'scores.statSteals' },
+  { key: 'framed', labelKey: 'scores.statFramed' },
+  { key: 'matchesWon', labelKey: 'scores.statMatchesWon' },
 ];
 
 /**
  * Leaderboard de jogo. `gained` = pontos ganhos na última rodada (anima a subida).
  */
-export function Leaderboard({ players, meId, gained = null, title = 'Placar', compact = false, delay = 0 }) {
+export function Leaderboard({ players, meId, gained = null, title, compact = false, delay = 0 }) {
+  const { t } = useI18n();
+  const heading = title ?? t('scores.title');
   const ranked = rankPlayers(players);
   const [openId, setOpenId] = useState(null);
   const top = ranked[0]?.score ?? 0;
 
   return (
-    <section aria-label={title}>
+    <section aria-label={heading}>
       <div className="mb-3">
-        <h2 className="font-display text-xl tracking-wide text-white uppercase">🏆 {title}</h2>
-        <p className="text-xs font-bold text-ink-300">Toque em um jogador para ver as estatísticas</p>
+        <h2 className="font-display text-xl tracking-wide text-white uppercase">🏆 {heading}</h2>
+        <p className="text-xs font-bold text-ink-300">{t('scores.tapHint')}</p>
       </div>
       <motion.ol layout className="grid gap-2">
         {ranked.map((p, i) => {
@@ -83,16 +86,16 @@ export function Leaderboard({ players, meId, gained = null, title = 'Placar', co
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
                     <span className="truncate font-extrabold text-white">{p.nickname}</span>
-                    {isMe && <Chip tone="hot" className="shrink-0">Você</Chip>}
+                    {isMe && <Chip tone="hot" className="shrink-0">{t('common.you')}</Chip>}
                   </span>
                   <span className="block text-xs font-bold text-ink-300">
-                    {leader ? '👑 Maior pontuação · ' : ''}🏆 {p.stats.wins} {p.stats.wins === 1 ? 'vitória' : 'vitórias'}
+                    {leader && `${t('scores.leader')} · `}{t('scores.wins', { count: p.stats.wins })}
                   </span>
                 </span>
                 <span className="flex shrink-0 flex-col items-end">
                   <span className={cx('font-display leading-none', leader ? 'text-3xl text-sun-400' : 'text-2xl text-white')}>
                     {gained ? <CountUp from={p.score - delta} to={p.score} delay={delay + 0.4 + i * 0.07} /> : p.score}
-                    <span className="ml-0.5 text-xs text-ink-300">pts</span>
+                    <span className="ml-0.5 text-xs text-ink-300">{t('common.pts')}</span>
                   </span>
                   {delta > 0 && (
                     <motion.span
@@ -114,9 +117,9 @@ export function Leaderboard({ players, meId, gained = null, title = 'Placar', co
                     exit={{ height: 0, opacity: 0 }}
                     className="grid grid-cols-2 gap-2 overflow-hidden px-3 pb-3 sm:grid-cols-4"
                   >
-                    {STAT_LABELS.map(([key, label, icon]) => (
+                    {STATS.map(({ key, labelKey }) => (
                       <div key={key} className="rounded-xl bg-ink-950/50 px-2.5 py-2">
-                        <dt className="text-[11px] font-bold text-ink-300 uppercase">{icon} {label}</dt>
+                        <dt className="text-[11px] font-bold text-ink-300 uppercase">{t(labelKey)}</dt>
                         <dd className="font-display text-xl text-white">{key === 'score' ? p.score : p.stats[key] ?? 0}</dd>
                       </div>
                     ))}

@@ -6,8 +6,8 @@ import { session } from './storage.js';
 
 const ORDER = [null, 'sus', 'trust'];
 export const MARKS = {
-  sus: { icon: '🤔', label: 'suspeito' },
-  trust: { icon: '✅', label: 'confio' },
+  sus: { icon: '🤔', labelKey: 'discussion.statusSus' },
+  trust: { icon: '✅', labelKey: 'discussion.statusTrust' },
 };
 
 const cache = new Map();

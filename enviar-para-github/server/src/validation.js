@@ -1,6 +1,7 @@
 // Validação de payloads dos eventos Socket.IO, sem dependências.
 // Cada schema descreve os campos aceitos; campos extras são descartados e
 // tipos errados geram erro. Nada que vem do cliente é usado sem passar aqui.
+// (O texto do ValidationError é só para o log: o jogador recebe apenas o código.)
 
 import { LIMITS } from './config.js';
 
@@ -27,7 +28,7 @@ export const t = {
   code: () => ({ kind: 'code' }),
   enumOf: (values, { optional = false } = {}) => ({ kind: 'enum', values, optional }),
   id: () => ({ kind: 'id' }),
-  literalTrue: () => ({ kind: 'true' }),
+  bool: () => ({ kind: 'bool' }),
   stringList: (maxItems, maxLen, { optional = false } = {}) => ({ kind: 'stringList', maxItems, maxLen, optional }),
 };
 
@@ -61,9 +62,9 @@ function checkField(name, rule, value) {
         throw new ValidationError(`Jogador inválido.`);
       }
       return value;
-    case 'true':
-      if (value !== true) throw new ValidationError(`Campo inválido: ${name}.`);
-      return true;
+    case 'bool':
+      if (typeof value !== 'boolean') throw new ValidationError(`Campo inválido: ${name}.`);
+      return value;
     case 'stringList':
       if (!Array.isArray(value) || value.length === 0 || value.length > rule.maxItems
         || !value.every((v) => typeof v === 'string' && v.length > 0 && v.length <= rule.maxLen)) {

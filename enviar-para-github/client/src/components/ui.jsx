@@ -2,6 +2,7 @@
 
 import { forwardRef } from 'react';
 import { motion } from 'motion/react';
+import { useI18n } from '../i18n/react.jsx';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 export { cx };
@@ -75,10 +76,11 @@ export function IconButton({ label, className, children, active, ...props }) {
 }
 
 export function Spinner({ className }) {
+  const { t } = useI18n();
   return (
     <span
       role="status"
-      aria-label="Carregando"
+      aria-label={t('app.loading')}
       className={cx('inline-block size-6 animate-spin rounded-full border-[3px] border-current border-r-transparent', className)}
     />
   );

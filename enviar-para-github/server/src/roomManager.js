@@ -38,13 +38,11 @@ export class RoomManager {
       }
       if (!this.rooms.has(code) && !this.expired.has(code)) return code;
     }
-    throw new GameError('SERVER_BUSY', 'Não foi possível criar a sala. Tente novamente.');
+    throw new GameError('SERVER_BUSY');
   }
 
   create() {
-    if (this.rooms.size >= LIMITS.MAX_ROOMS) {
-      throw new GameError('SERVER_BUSY', 'O servidor está lotado agora. Tente de novo em instantes.');
-    }
+    if (this.rooms.size >= LIMITS.MAX_ROOMS) throw new GameError('SERVER_BUSY');
     const code = this.generateCode();
     const room = new Room(code, {
       wordBank: this.wordBank,
@@ -63,14 +61,11 @@ export class RoomManager {
     return this.rooms.get(code) ?? null;
   }
 
-  /** Busca a sala ou lança o erro amigável correto (inexistente x expirada). */
+  /** Busca a sala ou lança o erro correto (inexistente x expirada). */
   require(code) {
     const room = this.rooms.get(code);
     if (room) return room;
-    if (this.expired.has(code)) {
-      throw new GameError('ROOM_EXPIRED', 'Essa sala ficou inativa por mais de 30 minutos e foi encerrada.');
-    }
-    throw new GameError('ROOM_NOT_FOUND', 'Não encontramos essa sala. Confira o código.');
+    throw new GameError(this.expired.has(code) ? 'ROOM_EXPIRED' : 'ROOM_NOT_FOUND');
   }
 
   remove(code, reason) {
@@ -91,9 +86,9 @@ export class RoomManager {
 
   sweep(now = Date.now()) {
     for (const [code, room] of this.rooms) {
-      // Discussão sem limite de tempo com gente online (conversando na chamada)
-      // não conta como inatividade.
-      if (room.isOpenDiscussion?.()) {
+      // Partida rolando com gente online não conta como inatividade: cada um leva o
+      // tempo que quiser (podem estar conversando na chamada).
+      if (room.isBeingPlayed()) {
         room.touch();
         continue;
       }

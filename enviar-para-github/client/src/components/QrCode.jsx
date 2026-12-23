@@ -1,9 +1,11 @@
 // QR code do convite da sala. A biblioteca só é baixada quando o QR é aberto.
 
 import { useEffect, useState } from 'react';
+import { useI18n } from '../i18n/react.jsx';
 import { Spinner } from './ui.jsx';
 
 export function QrCode({ text, size = 232 }) {
+  const { t } = useI18n();
   const [path, setPath] = useState(null);
   const [count, setCount] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -31,7 +33,7 @@ export function QrCode({ text, size = 232 }) {
     };
   }, [text]);
 
-  if (failed) return <p className="text-sm text-bad-400">Não foi possível gerar o QR code.</p>;
+  if (failed) return <p className="text-sm text-bad-400">{t('lobby.qrFailed')}</p>;
   if (!path) {
     return (
       <div className="grid place-items-center" style={{ width: size, height: size }}>
@@ -46,7 +48,7 @@ export function QrCode({ text, size = 232 }) {
       height={size}
       viewBox={`${-margin} ${-margin} ${count + margin * 2} ${count + margin * 2}`}
       role="img"
-      aria-label="QR code para entrar na sala"
+      aria-label={t('lobby.qrImage')}
       shapeRendering="crispEdges"
       className="rounded-2xl bg-white"
     >
